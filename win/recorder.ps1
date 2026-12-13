@@ -16,7 +16,8 @@ $good = Get-Date; $fixed = $false
 Note "start; $(Network)"
 while ($true) {
   $n = @(Get-Process 'Docker Desktop', 'com.docker.backend', 'vmmemWSL' -ErrorAction SilentlyContinue | Group-Object Name | ForEach-Object { "$($_.Name) $($_.Count)" }) -join ', '
-  Note "$n; $(Get-Content out\cells.txt -Tail 1 -ErrorAction SilentlyContinue)"
+  $m = "$([int]((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1024)) MB memory, $([int]((Get-PSDrive C).Free / 1GB)) GB disk free"
+  Note "$n; $m; $(Get-Content out\cells.txt -Tail 1 -ErrorAction SilentlyContinue)"
   if (Send) { if (((Get-Date) - $good).TotalSeconds -gt 30) { Note "NETWORK BACK after $([int]((Get-Date) - $good).TotalSeconds) s" }; $good = Get-Date; $fixed = $false }
   else {
     Note "cannot send; $(Network)"

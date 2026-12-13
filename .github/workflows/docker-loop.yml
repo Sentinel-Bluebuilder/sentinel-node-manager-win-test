@@ -16,6 +16,7 @@ jobs:
       matrix: { n: [1, 2, 3, 4, 5, 6, 7, 8] }
     env:
       BUILD: loop-${{ matrix.n }}
+      SRC: no-app-here   # lib.ps1 wants a folder name; nothing of the app is used
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
@@ -49,6 +50,7 @@ jobs:
         timeout-minutes: 25
         run: |
           . .\win\lib.ps1
+          New-Item -ItemType Directory -Force out | Out-Null
           function Say($m) { $l = "$([DateTime]::UtcNow.ToString('HH:mm:ss'))Z  $m"; $l; $l | Add-Content out\cells.txt }
           $bin = 'C:\Program Files\Docker\Docker\resources\bin\docker.exe'
           & $bin --context desktop-linux run -d --restart unless-stopped -p 24000:24000/tcp -p 24000:24000/udp busybox sleep 100000 *> $null
@@ -58,4 +60,4 @@ jobs:
             $t = Get-Date; while (-not (Test-Docker) -and ((Get-Date) - $t).TotalSeconds -lt 150) { Start-Sleep 2 }
             Say "round ${i}: up $(Test-Docker) after $([int]((Get-Date) - $t).TotalSeconds) s"; Start-Sleep 10
           }
-          Say 'ALIVE AT THE END'
+          $n = @(Select-String 'up True' out\cells.txt).Count; Say "ALIVE AT THE END, $n of 10 restarts came up"; if ($n -ne 10) { exit 1 }
