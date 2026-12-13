@@ -13,7 +13,7 @@ jobs:
     timeout-minutes: 25
     strategy:
       fail-fast: false
-      matrix: { variant: [caps, bind, wg, all, direct] }
+      matrix: { variant: [stopfirst-1, stopfirst-2, force-1, force-2, all-2, direct-2] }
     env:
       SRC_SHA: 0ad476f858b1f707f7e8ac1d3da1b3ff0a771c8d8e2edcce9bbb705c8156732c
       SETUP_SHA: 63706f558ab5ae8b4413d75b036429ffecf58d3447f2b2ae226316c384ff53cd
@@ -67,5 +67,5 @@ jobs:
       - name: Cells
         timeout-minutes: 25
         run: |
-          Start-Process pwsh -WindowStyle Hidden -ArgumentList '-NoProfile', '-File', "$PWD\win\beat.ps1"
+          Start-Process pwsh -WindowStyle Hidden -ArgumentList '-NoProfile', '-File', "$PWD\win\recorder.ps1"
           pwsh -NoProfile -File .\win\docker-why.ps1 -Variant ${{ matrix.variant }}
