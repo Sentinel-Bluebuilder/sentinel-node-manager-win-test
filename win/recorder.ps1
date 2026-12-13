@@ -12,12 +12,15 @@ function Send {
   $p.ExitCode -eq 0
 }
 function Network { "adapters: $((Get-NetAdapter | ForEach-Object { "$($_.Name)=$($_.Status)" }) -join ', '); addresses: $((Get-NetIPAddress -AddressFamily IPv4 | ForEach-Object { $_.InterfaceAlias }) -join ', '); default routes: $(@(Get-NetRoute -DestinationPrefix 0.0.0.0/0 -ErrorAction SilentlyContinue).Count)" }
-$good = Get-Date; $fixed = $false
+$good = Get-Date; $fixed = $false; $last = [DateTime]::MinValue
 Note "start; $(Network)"
 while ($true) {
   $n = @(Get-Process 'Docker Desktop', 'com.docker.backend', 'vmmemWSL' -ErrorAction SilentlyContinue | Group-Object Name | ForEach-Object { "$($_.Name) $($_.Count)" }) -join ', '
   $m = "$([int]((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1024)) MB memory, $([int]((Get-PSDrive C).Free / 1GB)) GB disk free"
   Note "$n; $m; $(Get-Content out\cells.txt -Tail 1 -ErrorAction SilentlyContinue)"
+  # Written every 2 s, sent every 30 s: GitHub allows 1000 requests an hour for all jobs together, key backups included.
+  if (((Get-Date) - $last).TotalSeconds -lt 30) { Start-Sleep 2; continue }
+  $last = Get-Date
   if (Send) { if (((Get-Date) - $good).TotalSeconds -gt 30) { Note "NETWORK BACK after $([int]((Get-Date) - $good).TotalSeconds) s" }; $good = Get-Date; $fixed = $false }
   else {
     Note "cannot send; $(Network)"
