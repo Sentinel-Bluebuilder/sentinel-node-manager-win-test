@@ -1,0 +1,71 @@
+# Which part of a running node makes the machine disappear when Docker Desktop stops? No wallet, no chain.
+name: docker-why
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+defaults:
+  run:
+    shell: pwsh
+jobs:
+  cells:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix: { variant: [caps, bind, wg, all, direct] }
+    env:
+      SRC_SHA: 0ad476f858b1f707f7e8ac1d3da1b3ff0a771c8d8e2edcce9bbb705c8156732c
+      SETUP_SHA: 63706f558ab5ae8b4413d75b036429ffecf58d3447f2b2ae226316c384ff53cd
+      BUILD: ${{ matrix.variant }}
+      BEAT: '8'
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+      - name: Fetch, check, install the app
+        timeout-minutes: 8
+        env:
+          BUNDLE_PASS: ${{ secrets.BUNDLE_PASS }}
+        run: |
+          "JOB_T0=$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())" >> $env:GITHUB_ENV
+          gh release create "run-$env:GITHUB_RUN_ID" -R $env:GITHUB_REPOSITORY --prerelease --title "run $env:GITHUB_RUN_ID" --notes 'Evidence and encrypted keys'
+          gh release download build-0ad476f858b1 -R $env:GITHUB_REPOSITORY -D "$env:RUNNER_TEMP\dl"
+          & 'C:\Program Files\Git\usr\bin\openssl.exe' enc -d -aes-256-cbc -pbkdf2 -pass env:BUNDLE_PASS -in "$env:RUNNER_TEMP\dl\bundle.enc" -out "$env:RUNNER_TEMP\bundle.tar"; if ($LASTEXITCODE) { throw 'bundle not opened' }
+          & "$env:SystemRoot\System32\tar.exe" -xf "$env:RUNNER_TEMP\bundle.tar" -C "$env:RUNNER_TEMP\dl"
+          $s = Get-ChildItem "$env:RUNNER_TEMP\dl\*setup.exe"; $t = Get-ChildItem "$env:RUNNER_TEMP\dl\clitest-src-*.tgz"
+          if ((Get-FileHash $s).Hash -ne $env:SETUP_SHA -or (Get-FileHash $t).Hash -ne $env:SRC_SHA) { throw 'hash mismatch' }
+          "source $env:SRC_SHA`nsetup $env:SETUP_SHA" | Set-Content "$env:RUNNER_TEMP\hashes.txt"
+          $src = "$env:RUNNER_TEMP\src"; New-Item -ItemType Directory $src | Out-Null
+          & "$env:SystemRoot\System32\tar.exe" -xzf $t -C $src
+          "SRC=$src" >> $env:GITHUB_ENV; "TEST_KEYFILE=$env:RUNNER_TEMP\test-key.json" >> $env:GITHUB_ENV; "SSH_KEYFILE=$env:RUNNER_TEMP\ssh-test-key" >> $env:GITHUB_ENV
+          npm install --prefix $env:RUNNER_TEMP --no-audit --no-fund --silent '@scure/bip39@1.6.0' '@solana/web3.js@1.99.0'; if ($LASTEXITCODE) { throw 'test packages did not install' }
+          foreach ($f in 'docs\CLI.md', 'tests\e2e\cli-args.mjs', 'tests\e2e\cli-e2e.mjs', 'tests\e2e\cli-rest.mjs', 'scripts\e2e\nm032\nm032-cli.mjs') { if (-not (Test-Path "$src\$f")) { throw "missing in the package: $f" } }
+          $p = Start-Process $s -ArgumentList '/S' -PassThru -Wait; "setup exit $($p.ExitCode)"
+          $env:SRC = $src; . .\win\lib.ps1; if (-not (Get-AppExe)) { throw 'app not installed' }
+      - name: Docker Desktop
+        timeout-minutes: 15
+        run: |
+          # The runner's own engine serves Windows containers on the same pipe name.
+          Get-Service docker -ErrorAction SilentlyContinue | ForEach-Object { Stop-Service $_ -Force; Set-Service $_.Name -StartupType Disabled }
+          $f = "$env:RUNNER_TEMP\DockerDesktopInstaller.exe"
+          curl.exe -fsSL --retry 3 -o $f https://desktop.docker.com/win/main/amd64/Docker%20Desktop%20Installer.exe
+          if ((Get-AuthenticodeSignature $f).Status -ne 'Valid') { throw 'Docker installer signature is not valid' }
+          $p = Start-Process $f -ArgumentList 'install', '--quiet', '--accept-license', '--backend=wsl-2' -PassThru -Wait
+          "installer exit $($p.ExitCode)"; if ($p.ExitCode) { throw 'Docker Desktop did not install' }
+          Remove-Item $f
+          $bin = 'C:\Program Files\Docker\Docker\resources\bin'; $bin >> $env:GITHUB_PATH
+          $t0 = Get-Date; Start-Process 'C:\Program Files\Docker\Docker\Docker Desktop.exe'
+          while ($true) {
+            $o = & "$bin\docker.exe" --context desktop-linux info --format '{{.OSType}} {{.ServerVersion}}' 2>&1
+            if ($LASTEXITCODE -eq 0 -and "$o" -match '^linux') { break }
+            if (((Get-Date) - $t0).TotalSeconds -gt 480) { throw "engine not up: $o" }
+            Start-Sleep 5
+          }
+          "engine $o after $([int]((Get-Date) - $t0).TotalSeconds) s"
+      - name: Cells
+        timeout-minutes: 25
+        run: |
+          Start-Process pwsh -WindowStyle Hidden -ArgumentList '-NoProfile', '-File', "$PWD\win\beat.ps1"
+          pwsh -NoProfile -File .\win\docker-why.ps1 -Variant ${{ matrix.variant }}

@@ -12,5 +12,5 @@ while ($true) {
     & pwsh -NoProfile -File "$PSScriptRoot\seal.ps1" "$env:RUNNER_TEMP\phase-now.txt" "$env:RUNNER_TEMP\phase-now.cms"
     if (-not $LASTEXITCODE) { & gh release upload "run-$env:GITHUB_RUN_ID" "$env:RUNNER_TEMP\phase-now.cms" --clobber -R $env:GITHUB_REPOSITORY 2> $null }
   }
-  Start-Sleep 30
+  Start-Sleep $(if ($env:BEAT) { [int]$env:BEAT } else { 30 })
 }
