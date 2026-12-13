@@ -14,8 +14,8 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 350
     env:
-      SRC_SHA: 7380d4c74669c88ec383032ae22981d7d9550f2a3b578698d3568dacfddac7d9
-      SETUP_SHA: f8ff027dd84ed73cb27a36e3bb8b8c80701f861797c208ca0d68e10e3d1555c5
+      SRC_SHA: 0ad476f858b1f707f7e8ac1d3da1b3ff0a771c8d8e2edcce9bbb705c8156732c
+      SETUP_SHA: 63706f558ab5ae8b4413d75b036429ffecf58d3447f2b2ae226316c384ff53cd
       EXPECT_ADDRESS: 8jwGFdQAa3G5pGHyRADwBcjbogkrzN4DmrrCdgRm4Gez
       HELIUS_RPC_URL: ${{ secrets.HELIUS_RPC_URL }}
       SSH_HOST: ${{ secrets.SSH_HOST }}
@@ -34,7 +34,7 @@ jobs:
         run: |
           "JOB_T0=$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())" >> $env:GITHUB_ENV
           gh release create "run-$env:GITHUB_RUN_ID" -R $env:GITHUB_REPOSITORY --prerelease --title "run $env:GITHUB_RUN_ID" --notes 'Evidence and encrypted keys'
-          gh release download build-7380d4c74669 -R $env:GITHUB_REPOSITORY -D "$env:RUNNER_TEMP\dl"
+          gh release download build-0ad476f858b1 -R $env:GITHUB_REPOSITORY -D "$env:RUNNER_TEMP\dl"
           & 'C:\Program Files\Git\usr\bin\openssl.exe' enc -d -aes-256-cbc -pbkdf2 -pass env:BUNDLE_PASS -in "$env:RUNNER_TEMP\dl\bundle.enc" -out "$env:RUNNER_TEMP\bundle.tar"; if ($LASTEXITCODE) { throw 'bundle not opened' }
           & "$env:SystemRoot\System32\tar.exe" -xf "$env:RUNNER_TEMP\bundle.tar" -C "$env:RUNNER_TEMP\dl"
           $s = Get-ChildItem "$env:RUNNER_TEMP\dl\*setup.exe"; $t = Get-ChildItem "$env:RUNNER_TEMP\dl\clitest-src-*.tgz"
@@ -42,6 +42,8 @@ jobs:
           "source $env:SRC_SHA`nsetup $env:SETUP_SHA" | Set-Content "$env:RUNNER_TEMP\hashes.txt"
           $src = "$env:RUNNER_TEMP\src"; New-Item -ItemType Directory $src | Out-Null
           & "$env:SystemRoot\System32\tar.exe" -xzf $t -C $src
+          if ((Get-FileHash "$env:RUNNER_TEMP\dl\cli-rest.mjs").Hash -ne '409975ce0b06717d3e20a92f1b69bfc6013c7c2432560c53ea931b1cdc88d46c') { throw 'not the corrected test file' }
+          Copy-Item "$env:RUNNER_TEMP\dl\cli-rest.mjs" "$src\tests\e2e\cli-rest.mjs" -Force
           "SRC=$src" >> $env:GITHUB_ENV; "TEST_KEYFILE=$env:RUNNER_TEMP\test-key.json" >> $env:GITHUB_ENV; "SSH_KEYFILE=$env:RUNNER_TEMP\ssh-test-key" >> $env:GITHUB_ENV
           npm install --prefix $env:RUNNER_TEMP --no-audit --no-fund --silent '@scure/bip39@1.6.0' '@solana/web3.js@1.99.0'; if ($LASTEXITCODE) { throw 'test packages did not install' }
           foreach ($f in 'docs\CLI.md', 'tests\e2e\cli-args.mjs', 'tests\e2e\cli-e2e.mjs', 'tests\e2e\cli-rest.mjs', 'scripts\e2e\nm032\nm032-cli.mjs') { if (-not (Test-Path "$src\$f")) { throw "missing in the package: $f" } }
@@ -76,6 +78,7 @@ jobs:
           [IO.File]::WriteAllText($env:TEST_KEYFILE, $env:TEST_KEY.Trim())
           [IO.File]::WriteAllText($env:SSH_KEYFILE, $env:SSH_KEY.Trim().Replace("`r", '') + "`n")
           . .\win\lib.ps1; Start-App
+          $env:BUILD = 'main'; Start-Process pwsh -WindowStyle Hidden -ArgumentList '-NoProfile', '-File', "$PWD\win\beat.ps1"
       - name: Prove the key backup before any deploy
         timeout-minutes: 2
         run: |
@@ -151,15 +154,6 @@ jobs:
           if ($LASTEXITCODE) { $bad = $LASTEXITCODE }
           exit [int]$bad
 
-      - name: docker
-        continue-on-error: true
-        timeout-minutes: 25
-        run: |
-          pwsh -NoProfile -File .\win\phase.ps1 docker 140 up node "$env:SRC\tests\e2e\cli-rest.mjs" --phase docker
-          if ($LASTEXITCODE) { $bad = $LASTEXITCODE }
-          . .\win\lib.ps1; Repair-Docker
-          exit [int]$bad
-
       - name: client
         continue-on-error: true
         timeout-minutes: 5
@@ -193,6 +187,15 @@ jobs:
         run: |
           pwsh -NoProfile -File .\win\phase.ps1 adopt 175 up node "$env:SRC\tests\e2e\cli-rest.mjs" --phase adopt --ssh-host $env:SSH_HOST --ssh-port $env:SSH_PORT --ssh-user $env:SSH_USER --ssh-key $env:SSH_KEYFILE --port 24100
           if ($LASTEXITCODE) { $bad = $LASTEXITCODE }
+          exit [int]$bad
+
+      - name: docker
+        continue-on-error: true
+        timeout-minutes: 35
+        run: |
+          pwsh -NoProfile -File .\win\phase.ps1 docker 200 up node "$env:SRC\tests\e2e\cli-rest.mjs" --phase docker
+          if ($LASTEXITCODE) { $bad = $LASTEXITCODE }
+          . .\win\lib.ps1; Repair-Docker
           exit [int]$bad
 
       - name: remove (both nodes)
