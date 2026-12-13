@@ -103,10 +103,12 @@ await check('nodes.withdraw refused: nothing moves on chain', async () => {
   const rev = await revenue();
   assert(rev > 0, `revenue is ${rev}: an unchanged 0 would prove nothing`);
   const said = [];
-  // Not base58; base58 but too short to be an address; zero; negative.
-  for (const flags of ['--to not-an-address', `--to ${'1'.repeat(31)}2z`, '--amount 0', '--amount -1']) {
+  // Not base58; a valid address that is no wallet (off curve); zero; negative. Every one must say why.
+  const noWallet = `${'1'.repeat(31)}2z`;
+  for (const [flags, want] of [['--to not-an-address', /not a valid Solana address/], [`--to ${noWallet}`, /not a wallet/], ['--amount 0', /more than zero/], ['--amount -1', /more than zero/]]) {
     const r = await run(`nodes.withdraw --nodeId ${n.id} ${flags}`);
     assert(!r.ok, `accepted: ${flags}`);
+    assert(want.test(r.error ?? ''), `${flags}: unclear reply "${r.error}"`);
     said.push(`${flags.slice(0, 22)}: ${r.error}`);
     await sleep(GAP);
     const after = await onChain(n);
@@ -114,6 +116,14 @@ await check('nodes.withdraw refused: nothing moves on chain', async () => {
   }
   assert((await revenue()) === rev, 'revenue changed');
   return `revenue still ${rev}; ${said.join(' | ')}`;
+});
+
+await check('wallet.send refuses an address that is no wallet', async () => {
+  await sleep(GAP);
+  const r = await run(`wallet.send --to ${'1'.repeat(31)}2z --amount 0.01`);
+  assert(!r.ok, 'accepted');
+  assert(r.error, 'refused without a reason');
+  return `${r.json?.errorCode}: ${r.error}`;
 });
 
 // ─── users count ───
