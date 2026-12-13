@@ -27,7 +27,8 @@ jobs:
       SSH_HOST: ${{ secrets.SSH_HOST }}
       SSH_PORT: ${{ secrets.SSH_PORT }}
       SSH_USER: ${{ secrets[inputs.user] }}
-      GH_TOKEN: ${{ github.token }}
+      EV: '1'
+      BUILD: ${{ inputs.build }}
       CLEAN_MIN: '80'
     steps:
       - uses: actions/checkout@v4
@@ -37,10 +38,13 @@ jobs:
         timeout-minutes: 8
         env:
           BUNDLE_PASS: ${{ secrets.BUNDLE_PASS }}
+          EV_KEY: ${{ secrets.SSH_KEY }}
         run: |
           "JOB_T0=$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())" >> $env:GITHUB_ENV
-          gh release create "run-$env:GITHUB_RUN_ID" -R $env:GITHUB_REPOSITORY --prerelease --title "run $env:GITHUB_RUN_ID" --notes 'Evidence and encrypted keys'
-          gh release download build-0ad476f858b1 -R $env:GITHUB_REPOSITORY -D "$env:RUNNER_TEMP\dl"
+          . .\win\ev.ps1; Set-EvKey $env:EV_KEY
+          Invoke-Ev "mkdir -p evidence/$env:BUILD"; if ($LASTEXITCODE) { throw 'the evidence server does not answer' }
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\dl" | Out-Null
+          & scp @EvOpt -P $env:SSH_PORT "${EvTo}:pkg/bundle.enc" "$env:RUNNER_TEMP\dl\bundle.enc"; if ($LASTEXITCODE) { throw 'package not fetched' }
           & 'C:\Program Files\Git\usr\bin\openssl.exe' enc -d -aes-256-cbc -pbkdf2 -pass env:BUNDLE_PASS -in "$env:RUNNER_TEMP\dl\bundle.enc" -out "$env:RUNNER_TEMP\bundle.tar"; if ($LASTEXITCODE) { throw 'bundle not opened' }
           & "$env:SystemRoot\System32\tar.exe" -xf "$env:RUNNER_TEMP\bundle.tar" -C "$env:RUNNER_TEMP\dl"
           $s = Get-ChildItem "$env:RUNNER_TEMP\dl\*setup.exe"; $t = Get-ChildItem "$env:RUNNER_TEMP\dl\clitest-src-*.tgz"
@@ -55,6 +59,8 @@ jobs:
           foreach ($f in 'docs\CLI.md', 'tests\e2e\cli-args.mjs', 'tests\e2e\cli-e2e.mjs', 'tests\e2e\cli-rest.mjs', 'scripts\e2e\nm032\nm032-cli.mjs') { if (-not (Test-Path "$src\$f")) { throw "missing in the package: $f" } }
           $p = Start-Process $s -ArgumentList '/S' -PassThru -Wait; "setup exit $($p.ExitCode)"
           $env:SRC = $src; . .\win\lib.ps1; if (-not (Get-AppExe)) { throw 'app not installed' }
+      - name: Recorder
+        run: Start-Process pwsh -WindowStyle Hidden -ArgumentList '-NoProfile', '-File', "$PWD\win\recorder2.ps1"
       - name: Docker Desktop
         timeout-minutes: 15
         run: |
@@ -84,7 +90,6 @@ jobs:
           [IO.File]::WriteAllText($env:TEST_KEYFILE, $env:TEST_KEY.Trim())
           [IO.File]::WriteAllText($env:SSH_KEYFILE, $env:SSH_KEY.Trim().Replace("`r", '') + "`n")
           . .\win\lib.ps1; Start-App
-          $env:BUILD = '${{ inputs.build }}'; Start-Process pwsh -WindowStyle Hidden -ArgumentList '-NoProfile', '-File', "$PWD\win\recorder.ps1"
       - name: Prove the key backup before any deploy
         timeout-minutes: 2
         run: |
@@ -92,7 +97,7 @@ jobs:
           'probe, not a key' | Set-Content "$d\owner.json"
           pwsh -NoProfile -File .\win\keysaver.ps1 -Once -Data "$env:RUNNER_TEMP\probe" -All "$env:RUNNER_TEMP\probe-out"
           if ($LASTEXITCODE) { throw 'key backup does not work; nothing was deployed' }
-          if (-not (gh release view "run-$env:GITHUB_RUN_ID" -R $env:GITHUB_REPOSITORY --json assets --jq '.assets[].name' | Select-String '^keys-.*cms$')) { throw 'no backup on the release' }
+          . .\win\ev.ps1; if (-not (Invoke-Ev "ls evidence/$env:BUILD" | Select-String '^keys-.*cms$')) { throw 'no backup on the server' }
 
       - name: Installed client and the PowerShell button
         continue-on-error: true

@@ -18,12 +18,14 @@ if ($min -gt $Latest) {
   Stop-Process -Id $saver.Id -Force -ErrorAction SilentlyContinue
 }
 "$Name`t$rc`tminute $min`t$([DateTime]::UtcNow.ToString('s'))Z`t$note" | Add-Content "$env:RUNNER_TEMP\phases.txt"
+if ($env:EV) { . "$PSScriptRoot\ev.ps1"; if (-not (Send-Ev "$env:RUNNER_TEMP\phases.txt")) { 'WARNING: exit code not sent' } }
 if (Test-Path (Join-Path $Cfg 'nodes\*')) { & pwsh -NoProfile -File "$PSScriptRoot\keysaver.ps1" -Once; if ($LASTEXITCODE) { 'WARNING: no key backup after this phase' } }
 & node "$PSScriptRoot\collect.mjs" | Out-Null
 & "$env:SystemRoot\System32\tar.exe" -czf "$env:RUNNER_TEMP\evidence.tgz" out
 & pwsh -NoProfile -File "$PSScriptRoot\seal.ps1" "$env:RUNNER_TEMP\evidence.tgz" "$env:RUNNER_TEMP\evidence.cms"
 if ($LASTEXITCODE) { "$Name finished, exit code $rc; WARNING: evidence not encrypted, so not uploaded"; exit $rc }
-& gh release upload "run-$env:GITHUB_RUN_ID" "$env:RUNNER_TEMP\evidence.cms" --clobber -R $env:GITHUB_REPOSITORY
-if ($LASTEXITCODE) { 'WARNING: evidence upload failed' }
+if ($env:EV) { $sent = Send-Ev "$env:RUNNER_TEMP\evidence.cms" }
+else { & gh release upload "run-$env:GITHUB_RUN_ID" "$env:RUNNER_TEMP\evidence.cms" --clobber -R $env:GITHUB_REPOSITORY; $sent = $LASTEXITCODE -eq 0 }
+if (-not $sent) { 'WARNING: evidence upload failed' }
 "$Name finished, exit code $rc"
 exit $rc
