@@ -1,0 +1,61 @@
+# Docker Desktop alone, without any app of ours: stopped and started ten times on each of eight machines.
+name: docker-loop
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+defaults:
+  run:
+    shell: pwsh
+jobs:
+  loop:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix: { n: [1, 2, 3, 4, 5, 6, 7, 8] }
+    env:
+      BUILD: loop-${{ matrix.n }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Recorder
+        run: |
+          New-Item -ItemType Directory -Force out | Out-Null
+          gh release create "run-$env:GITHUB_RUN_ID" -R $env:GITHUB_REPOSITORY --prerelease --title "run $env:GITHUB_RUN_ID" --notes 'Evidence' 2> $null
+          Start-Process pwsh -WindowStyle Hidden -ArgumentList '-NoProfile', '-File', "$PWD\win\recorder.ps1"
+          exit 0
+      - name: Docker Desktop
+        timeout-minutes: 15
+        run: |
+          # The runner's own engine serves Windows containers on the same pipe name.
+          Get-Service docker -ErrorAction SilentlyContinue | ForEach-Object { Stop-Service $_ -Force; Set-Service $_.Name -StartupType Disabled }
+          $f = "$env:RUNNER_TEMP\DockerDesktopInstaller.exe"
+          curl.exe -fsSL --retry 3 -o $f https://desktop.docker.com/win/main/amd64/Docker%20Desktop%20Installer.exe
+          if ((Get-AuthenticodeSignature $f).Status -ne 'Valid') { throw 'Docker installer signature is not valid' }
+          $p = Start-Process $f -ArgumentList 'install', '--quiet', '--accept-license', '--backend=wsl-2' -PassThru -Wait
+          "installer exit $($p.ExitCode)"; if ($p.ExitCode) { throw 'Docker Desktop did not install' }
+          Remove-Item $f
+          $bin = 'C:\Program Files\Docker\Docker\resources\bin'; $bin >> $env:GITHUB_PATH
+          $t0 = Get-Date; Start-Process 'C:\Program Files\Docker\Docker\Docker Desktop.exe'
+          while ($true) {
+            $o = & "$bin\docker.exe" --context desktop-linux info --format '{{.OSType}} {{.ServerVersion}}' 2>&1
+            if ($LASTEXITCODE -eq 0 -and "$o" -match '^linux') { break }
+            if (((Get-Date) - $t0).TotalSeconds -gt 480) { throw "engine not up: $o" }
+            Start-Sleep 5
+          }
+          "engine $o after $([int]((Get-Date) - $t0).TotalSeconds) s"
+      - name: Ten rounds
+        timeout-minutes: 25
+        run: |
+          . .\win\lib.ps1
+          function Say($m) { $l = "$([DateTime]::UtcNow.ToString('HH:mm:ss'))Z  $m"; $l; $l | Add-Content out\cells.txt }
+          $bin = 'C:\Program Files\Docker\Docker\resources\bin\docker.exe'
+          & $bin --context desktop-linux run -d --restart unless-stopped -p 24000:24000/tcp -p 24000:24000/udp busybox sleep 100000 *> $null
+          foreach ($i in 1..10) {
+            Say "round ${i}: stop"; & $bin desktop stop --timeout 90 *> $null
+            Say "round ${i}: start"; Start-Process 'C:\Program Files\Docker\Docker\Docker Desktop.exe'
+            $t = Get-Date; while (-not (Test-Docker) -and ((Get-Date) - $t).TotalSeconds -lt 150) { Start-Sleep 2 }
+            Say "round ${i}: up $(Test-Docker) after $([int]((Get-Date) - $t).TotalSeconds) s"; Start-Sleep 10
+          }
+          Say 'ALIVE AT THE END'
