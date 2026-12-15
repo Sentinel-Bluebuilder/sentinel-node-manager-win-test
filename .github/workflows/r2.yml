@@ -26,7 +26,7 @@ jobs:
           R2_PASS: ${{ secrets.R2_PASS }}
         run: |
           gh release download ${{ inputs.tag }} -R $env:GITHUB_REPOSITORY -D "$env:RUNNER_TEMP\dl"
-          & 'C:\Program Files\Git\usr\bin\openssl.exe' enc -d -aes-256-cbc -pbkdf2 -pass env:R2_PASS -in "$env:RUNNER_TEMP\dl\src.enc" -out "$env:RUNNER_TEMP\src.tgz"; if ($LASTEXITCODE) { throw 'bundle not opened' }
+          & 'C:\Program Files\Git\usr\bin\openssl.exe' enc -d -aes-256-cbc -md sha256 -pbkdf2 -iter 100000 -pass env:R2_PASS -in "$env:RUNNER_TEMP\dl\src.enc" -out "$env:RUNNER_TEMP\src.tgz"; if ($LASTEXITCODE) { throw 'bundle not opened' }
           if ((Get-FileHash "$env:RUNNER_TEMP\src.tgz").Hash -ne '${{ inputs.sha }}') { throw 'hash mismatch' }
           $src = "$env:RUNNER_TEMP\src"; New-Item -ItemType Directory $src | Out-Null
           & "$env:SystemRoot\System32\tar.exe" -xzf "$env:RUNNER_TEMP\src.tgz" -C $src
