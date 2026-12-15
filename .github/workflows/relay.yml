@@ -1,0 +1,151 @@
+# The relay of the desktop app on Windows with Docker Desktop: setup, paid use, breaking it, removal, bond back.
+# Started by hand only. Source, keys and addresses come in one encrypted file; every log is encrypted before upload,
+# and the console shows only row names with PASS or FAIL.
+name: relay
+on:
+  workflow_dispatch:
+    inputs:
+      tag: { description: 'release with the encrypted bundle', required: true }
+      sha: { description: 'sha256 of the bundle archive', required: true }
+      only: { description: 'probe, or groups: setup,use,break,remove,finish', default: 'setup,use,break,remove,finish' }
+permissions:
+  contents: write   # encrypted logs and node keys go to the bundle's release
+concurrency:
+  group: devnet-wallet   # one chain job at a time
+  cancel-in-progress: false
+defaults:
+  run:
+    shell: pwsh
+jobs:
+  win:
+    runs-on: windows-2025
+    timeout-minutes: 340
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELAY_PASS: ${{ secrets.RELAY_PASS }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+      - name: Fetch, check and open the bundle
+        timeout-minutes: 10
+        run: |
+          gh release download ${{ inputs.tag }} -p bundle.enc -R $env:GITHUB_REPOSITORY -D "$env:RUNNER_TEMP\dl"
+          & 'C:\Program Files\Git\usr\bin\openssl.exe' enc -d -aes-256-cbc -md sha256 -pbkdf2 -iter 100000 -pass env:RELAY_PASS -in "$env:RUNNER_TEMP\dl\bundle.enc" -out "$env:RUNNER_TEMP\b.tgz"; if ($LASTEXITCODE) { throw 'bundle not opened' }
+          if ((Get-FileHash "$env:RUNNER_TEMP\b.tgz").Hash -ne '${{ inputs.sha }}') { throw 'hash mismatch' }
+          $b = "$env:RUNNER_TEMP\b"; New-Item -ItemType Directory $b | Out-Null
+          & "$env:SystemRoot\System32\tar.exe" -xzf "$env:RUNNER_TEMP\b.tgz" -C $b
+          "SRC=$b\src" >> $env:GITHUB_ENV; "NR=$b\nr" >> $env:GITHUB_ENV
+          $h = Get-Content "$b\nr\hosts.json" | ConvertFrom-Json
+          # Addresses never reach the console.
+          foreach ($v in $h.relay, $h.relayInternal, $h.client) { "::add-mask::$v" }
+          icacls "$b\nr\rk" /inheritance:r /grant:r "$($env:USERNAME):(R)" | Out-Null
+      - name: Probe, before anything is paid or installed
+        timeout-minutes: 5
+        run: |
+          $h = Get-Content "$env:NR\hosts.json" | ConvertFrom-Json
+          $ssh = @('-i', "$env:NR\rk", '-o', 'StrictHostKeyChecking=accept-new', '-o', 'BatchMode=yes', "root@$($h.relay)")
+          & ssh @ssh 'nft delete table ip nrprobe 2>/dev/null; nft add table ip nrprobe; nft add chain ip nrprobe c "{ type filter hook prerouting priority -500; }"; nft add rule ip nrprobe c udp dport { 51820, 20003 } counter'
+          if ($LASTEXITCODE) { throw 'no SSH to the relay' }
+          $u = New-Object System.Net.Sockets.UdpClient
+          foreach ($port in 51820, 20003) { foreach ($i in 1..20) { $null = $u.Send([byte[]](1..200), 200, $h.relay, $port) } }
+          Start-Sleep 2
+          $n = & ssh @ssh "nft list chain ip nrprobe c | grep -o 'packets [0-9]*' | tr '\n' ' '; nft delete table ip nrprobe"
+          "UDP from this runner to the relay (51820, 20003), packets that arrived: $n"
+          $pub = (Invoke-RestMethod https://api.ipify.org); "::add-mask::$pub"; "HOMEIP=$pub" >> $env:GITHUB_ENV
+          if ("$n" -notmatch 'packets [1-9]') { throw 'UDP does not reach the relay from here' }
+      - name: Build the app (unpacked)
+        if: inputs.only != 'probe'
+        timeout-minutes: 25
+        run: |
+          Set-Location $env:SRC
+          npm ci --no-audit --no-fund *> "$env:RUNNER_TEMP\build.log"; if ($LASTEXITCODE) { Get-Content "$env:RUNNER_TEMP\build.log" -Tail 30; throw 'npm ci failed' }
+          npm run package:dir *>> "$env:RUNNER_TEMP\build.log"; if ($LASTEXITCODE) { Get-Content "$env:RUNNER_TEMP\build.log" -Tail 30; throw 'build failed' }
+          if (-not (Test-Path 'release\win-unpacked\Sentinel Node Manager Solana.exe')) { throw 'no app in release\win-unpacked' }
+      - name: Docker Desktop
+        if: inputs.only != 'probe'
+        timeout-minutes: 15
+        run: |
+          Get-Service docker -ErrorAction SilentlyContinue | ForEach-Object { Stop-Service $_ -Force; Set-Service $_.Name -StartupType Disabled }
+          $f = "$env:RUNNER_TEMP\DockerDesktopInstaller.exe"
+          curl.exe -fsSL --retry 3 -o $f https://desktop.docker.com/win/main/amd64/Docker%20Desktop%20Installer.exe
+          if ((Get-AuthenticodeSignature $f).Status -ne 'Valid') { throw 'Docker installer signature is not valid' }
+          $p = Start-Process $f -ArgumentList 'install', '--quiet', '--accept-license', '--backend=wsl-2' -PassThru -Wait
+          if ($p.ExitCode) { throw "Docker Desktop did not install: $($p.ExitCode)" }
+          $bin = 'C:\Program Files\Docker\Docker\resources\bin'; $bin >> $env:GITHUB_PATH; $env:PATH += ";$bin"
+          Start-Process 'C:\Program Files\Docker\Docker\Docker Desktop.exe'
+          $t0 = Get-Date
+          while ($true) {
+            $o = & "$bin\docker.exe" --context desktop-linux info --format '{{.OSType}} {{.ServerVersion}}' 2>&1
+            if ($LASTEXITCODE -eq 0 -and "$o" -match '^linux') { break }
+            if (((Get-Date) - $t0).TotalSeconds -gt 480) { throw "engine not up: $o" }
+            Start-Sleep 5
+          }
+          & "$bin\docker.exe" context use desktop-linux
+          "engine $o after $([int]((Get-Date) - $t0).TotalSeconds) s"
+          # Windows firewall fully on, as on a normal PC: blocks incoming, allows outgoing.
+          Set-NetFirewallProfile -All -Enabled True -DefaultInboundAction Block -DefaultOutboundAction Allow
+          (Get-NetFirewallProfile | ForEach-Object { "$($_.Name) $($_.Enabled) $($_.DefaultInboundAction)" }) -join '; '
+      - name: App, wallet, test settings, key saver
+        if: inputs.only != 'probe'
+        timeout-minutes: 6
+        run: |
+          pwsh -NoProfile -File .\win\relay-app.ps1 start
+          $cli = Join-Path $env:SRC 'bin\sentinel-node-manager.js'
+          & node $cli -e "wallet.importKey --file $env:NR\wallet.json" *> $null; if ($LASTEXITCODE) { throw 'wallet not imported' }
+          $h = Get-Content "$env:NR\hosts.json" | ConvertFrom-Json
+          $rk = "$env:NR\rk".Replace('\', '/')
+          $me = 'pwsh -NoProfile -File ' + "$env:GITHUB_WORKSPACE\win\relay-app.ps1".Replace('\', '/')
+          $envFile = [ordered]@{
+            os = 'win32'; home = $env:USERPROFILE; dataDir = (Join-Path $env:APPDATA 'sentinel-node-manager-solana')
+            shell = @('pwsh', '-NoProfile', '-Command'); app = "$me %"
+            ops = @{ dockerRestart = "$me docker-restart"; dockerStop = "$me docker-stop"; dockerStart = "$me docker-start"; vmKill = "$me vm-kill" }
+            relay = @{ host = $h.relay; internal = $h.relayInternal; port = 22; control = "ssh -i $rk -o StrictHostKeyChecking=accept-new -o BatchMode=yes root@$($h.relay)"; logins = @{ key = "--ssh-user root --ssh-key-file $rk" } }
+            client = "ssh -i $rk -o StrictHostKeyChecking=accept-new -o BatchMode=yes Connect@$($h.client)"; clientKeys = $h.clientKeys
+            vmImage = 'node-manager/dvpnd:prebuilt-0.3.11'
+            homeIp = $env:HOMEIP; clean = ''; loginRows = @(); secrets = @($h.relay, $h.relayInternal, $h.client, $env:HOMEIP)
+          }
+          $envFile | ConvertTo-Json -Depth 5 | Set-Content "$env:RUNNER_TEMP\env.json" -Encoding utf8NoBOM
+          # Node keys leave this machine every minute, encrypted: a bond is never on a key that exists only here.
+          $saver = @'
+          while ($true) {
+            $d = Join-Path $env:APPDATA 'sentinel-node-manager-solana\nodes'
+            if (Test-Path $d) {
+              & "$env:SystemRoot\System32\tar.exe" -czf "$env:RUNNER_TEMP\keys.tgz" -C (Split-Path $d) nodes 2>$null
+              & 'C:\Program Files\Git\usr\bin\openssl.exe' enc -aes-256-cbc -md sha256 -pbkdf2 -iter 100000 -pass env:RELAY_PASS -in "$env:RUNNER_TEMP\keys.tgz" -out "$env:RUNNER_TEMP\keys-win.enc"
+              if (-not $LASTEXITCODE) { gh release upload $env:TAG "$env:RUNNER_TEMP\keys-win.enc" --clobber -R $env:GITHUB_REPOSITORY *> $null }
+            }
+            Start-Sleep 60
+          }
+          '@
+          $saver | Set-Content "$env:RUNNER_TEMP\saver.ps1"
+          $env:TAG = '${{ inputs.tag }}'
+          Start-Process pwsh -WindowStyle Hidden -ArgumentList '-NoProfile', '-File', "$env:RUNNER_TEMP\saver.ps1"
+          'key saver runs'
+      - name: Relay rows
+        if: inputs.only != 'probe'
+        timeout-minutes: 300
+        run: |
+          $all = 0
+          foreach ($g in '${{ inputs.only }}'.Split(',')) {
+            "== $g at $([DateTime]::UtcNow.ToString('HH:mm:ss'))Z"
+            if (-not (Get-Process | Where-Object { $_.Path -like '*win-unpacked*' })) { pwsh -NoProfile -File .\win\relay-app.ps1 start }
+            $log = "$env:RUNNER_TEMP\rows-$g.log"
+            node "$env:SRC\tests\e2e\relay-e2e.mjs" --env "$env:RUNNER_TEMP\env.json" --only $g --out "$env:RUNNER_TEMP\rows-$g.json" *> $log
+            $rc = $LASTEXITCODE; $all = $all -bor $rc
+            Get-Content $log | Where-Object { $_ -match '^(PASS|FAIL)  ' -or $_ -match '^\d+ passed' } | ForEach-Object { ($_ -split '  - ')[0] }
+            & "$env:SystemRoot\System32\tar.exe" -czf "$env:RUNNER_TEMP\ev.tgz" -C $env:RUNNER_TEMP "rows-$g.log" "rows-$g.json"
+            & 'C:\Program Files\Git\usr\bin\openssl.exe' enc -aes-256-cbc -md sha256 -pbkdf2 -iter 100000 -pass env:RELAY_PASS -in "$env:RUNNER_TEMP\ev.tgz" -out "$env:RUNNER_TEMP\rows-win-$g.enc"
+            gh release upload '${{ inputs.tag }}' "$env:RUNNER_TEMP\rows-win-$g.enc" --clobber -R $env:GITHUB_REPOSITORY
+          }
+          exit $all
+      - name: App logs, encrypted
+        if: always() && inputs.only != 'probe'
+        timeout-minutes: 5
+        run: |
+          $d = Join-Path $env:APPDATA 'sentinel-node-manager-solana\logs'
+          if (Test-Path $d) {
+            & "$env:SystemRoot\System32\tar.exe" -czf "$env:RUNNER_TEMP\logs.tgz" -C (Split-Path $d) logs
+            & 'C:\Program Files\Git\usr\bin\openssl.exe' enc -aes-256-cbc -md sha256 -pbkdf2 -iter 100000 -pass env:RELAY_PASS -in "$env:RUNNER_TEMP\logs.tgz" -out "$env:RUNNER_TEMP\logs-win.enc"
+            gh release upload '${{ inputs.tag }}' "$env:RUNNER_TEMP\logs-win.enc" --clobber -R $env:GITHUB_REPOSITORY
+          }
