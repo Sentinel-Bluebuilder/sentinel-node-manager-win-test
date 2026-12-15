@@ -45,15 +45,17 @@ jobs:
         run: |
           $h = Get-Content "$env:NR\hosts.json" | ConvertFrom-Json
           $ssh = @('-i', "$env:NR\rk", '-o', 'StrictHostKeyChecking=accept-new', '-o', 'BatchMode=yes', "root@$($h.relay)")
-          & ssh @ssh 'nft delete table ip nrprobe 2>/dev/null; nft add table ip nrprobe; nft add chain ip nrprobe c "{ type filter hook prerouting priority -500; }"; nft add rule ip nrprobe c udp dport { 51820, 20003 } counter'
+          # A listener on the relay counts what arrives on 51820 and one node port; nothing is installed there.
+          Get-Content -Raw .\win\udp-probe.py | & ssh @ssh 'cat > /tmp/udp-probe.py'
           if ($LASTEXITCODE) { throw 'no SSH to the relay' }
+          $job = Start-Job -ScriptBlock { param($a) & ssh @a 'python3 /tmp/udp-probe.py; rm -f /tmp/udp-probe.py' } -ArgumentList (,$ssh)
+          Start-Sleep 8
           $u = New-Object System.Net.Sockets.UdpClient
-          foreach ($port in 51820, 20003) { foreach ($i in 1..20) { $null = $u.Send([byte[]](1..200), 200, $h.relay, $port) } }
-          Start-Sleep 2
-          $n = & ssh @ssh "nft list chain ip nrprobe c | grep -o 'packets [0-9]*' | tr '\n' ' '; nft delete table ip nrprobe"
-          "UDP from this runner to the relay (51820, 20003), packets that arrived: $n"
+          foreach ($i in 1..20) { foreach ($port in 51820, 20003) { $null = $u.Send([byte[]](1..200), 200, $h.relay, $port) }; Start-Sleep -Milliseconds 100 }
+          $n = Receive-Job $job -Wait -AutoRemoveJob
+          "UDP from this runner to the relay (51820, 20003), $n"
           $pub = (Invoke-RestMethod https://api.ipify.org); "::add-mask::$pub"; "HOMEIP=$pub" >> $env:GITHUB_ENV
-          if ("$n" -notmatch 'packets [1-9]') { throw 'UDP does not reach the relay from here' }
+          if ("$n" -notmatch 'packets [1-9]\d* [1-9]') { throw 'UDP does not reach the relay from here' }
       - name: Build the app (unpacked)
         if: inputs.only != 'probe'
         timeout-minutes: 25
