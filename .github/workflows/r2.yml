@@ -1,0 +1,68 @@
+# Round 2 of the server-loss work: the fault simulators, and config files written under real Docker Desktop.
+# No wallet, no chain: nothing is paid. Started by hand only.
+name: r2
+on:
+  workflow_dispatch:
+    inputs:
+      tag: { description: 'release with the encrypted source', required: true }
+      sha: { description: 'sha256 of the source archive', required: true }
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: pwsh
+jobs:
+  win:
+    runs-on: windows-2025
+    timeout-minutes: 120
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+      - name: Fetch, check and open the source
+        timeout-minutes: 15
+        env:
+          R2_PASS: ${{ secrets.R2_PASS }}
+        run: |
+          gh release download ${{ inputs.tag }} -R $env:GITHUB_REPOSITORY -D "$env:RUNNER_TEMP\dl"
+          & 'C:\Program Files\Git\usr\bin\openssl.exe' enc -d -aes-256-cbc -pbkdf2 -pass env:R2_PASS -in "$env:RUNNER_TEMP\dl\src.enc" -out "$env:RUNNER_TEMP\src.tgz"; if ($LASTEXITCODE) { throw 'bundle not opened' }
+          if ((Get-FileHash "$env:RUNNER_TEMP\src.tgz").Hash -ne '${{ inputs.sha }}') { throw 'hash mismatch' }
+          $src = "$env:RUNNER_TEMP\src"; New-Item -ItemType Directory $src | Out-Null
+          & "$env:SystemRoot\System32\tar.exe" -xzf "$env:RUNNER_TEMP\src.tgz" -C $src
+          "SRC=$src" >> $env:GITHUB_ENV
+          Set-Location $src; npm ci --no-audit --no-fund; if ($LASTEXITCODE) { throw 'npm ci failed' }
+      - name: Fault simulators
+        timeout-minutes: 40
+        run: |
+          Set-Location $env:SRC
+          $env:SNM_FAULT_RUNS = '3000'
+          npx vitest run tests/unit/action-faults.test.ts tests/unit/deploy-faults.test.ts tests/unit/removal-faults.test.ts tests/unit/removal-server-gone.test.ts tests/unit/server-loss.test.ts tests/unit/host-cleanup.test.ts tests/unit/node-config.test.ts tests/unit/node-health.test.ts
+          if ($LASTEXITCODE) { throw 'simulators failed' }
+      - name: Docker Desktop
+        timeout-minutes: 15
+        run: |
+          # The runner's own engine serves Windows containers on the same pipe name.
+          Get-Service docker -ErrorAction SilentlyContinue | ForEach-Object { Stop-Service $_ -Force; Set-Service $_.Name -StartupType Disabled }
+          $f = "$env:RUNNER_TEMP\DockerDesktopInstaller.exe"
+          curl.exe -fsSL --retry 3 -o $f https://desktop.docker.com/win/main/amd64/Docker%20Desktop%20Installer.exe
+          if ((Get-AuthenticodeSignature $f).Status -ne 'Valid') { throw 'Docker installer signature is not valid' }
+          $p = Start-Process $f -ArgumentList 'install', '--quiet', '--accept-license', '--backend=wsl-2' -PassThru -Wait
+          "installer exit $($p.ExitCode)"; if ($p.ExitCode) { throw 'Docker Desktop did not install' }
+          $bin = 'C:\Program Files\Docker\Docker\resources\bin'; $bin >> $env:GITHUB_PATH
+          $t0 = Get-Date; Start-Process 'C:\Program Files\Docker\Docker\Docker Desktop.exe'
+          while ($true) {
+            $o = & "$bin\docker.exe" --context desktop-linux info --format '{{.OSType}} {{.ServerVersion}}' 2>&1
+            if ($LASTEXITCODE -eq 0 -and "$o" -match '^linux') { break }
+            if (((Get-Date) - $t0).TotalSeconds -gt 480) { throw "engine not up: $o" }
+            Start-Sleep 5
+          }
+          & "$bin\docker.exe" context use desktop-linux
+          "engine $o after $([int]((Get-Date) - $t0).TotalSeconds) s"
+      - name: Config files under Docker Desktop and a scanner
+        timeout-minutes: 30
+        run: |
+          Set-Location $env:SRC
+          $env:SNM_WRITE_ROUNDS = '1000'
+          npx vitest run --config tests/e2e/local-write/vitest.config.ts
+          if ($LASTEXITCODE) { throw 'local writes failed' }
