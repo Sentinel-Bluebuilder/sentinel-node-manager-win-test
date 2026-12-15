@@ -46,6 +46,8 @@ jobs:
           $h = Get-Content "$env:NR\hosts.json" | ConvertFrom-Json
           $ssh = @('-i', "$env:NR\rk", '-o', 'StrictHostKeyChecking=accept-new', '-o', 'BatchMode=yes', "root@$($h.relay)")
           # A listener on the relay counts what arrives on 51820 and one node port; nothing is installed there.
+          # A relay left by an earlier run holds 51820: clear it, as the test's own cleanup does.
+          & ssh @ssh 'systemctl disable -q --now wg-quick@nmrelay0 2>/dev/null; nft delete table ip nmrelay 2>/dev/null; ip link del nmrelay0 2>/dev/null; rm -f /etc/wireguard/nmrelay*; true'
           Get-Content -Raw .\win\udp-probe.py | & ssh @ssh 'cat > /tmp/udp-probe.py'
           if ($LASTEXITCODE) { throw 'no SSH to the relay' }
           $job = Start-Job -ScriptBlock { param($a) & ssh @a 'python3 /tmp/udp-probe.py; rm -f /tmp/udp-probe.py' } -ArgumentList (,$ssh)
