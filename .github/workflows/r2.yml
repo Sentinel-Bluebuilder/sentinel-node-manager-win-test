@@ -6,6 +6,7 @@ on:
     inputs:
       tag: { description: 'release with the encrypted source', required: true }
       sha: { description: 'sha256 of the source archive', required: true }
+      only: { description: 'all, or writes', default: 'all' }
 permissions:
   contents: read
 defaults:
@@ -33,6 +34,7 @@ jobs:
           "SRC=$src" >> $env:GITHUB_ENV
           Set-Location $src; npm ci --no-audit --no-fund; if ($LASTEXITCODE) { throw 'npm ci failed' }
       - name: Fault simulators
+        if: inputs.only != 'writes'
         timeout-minutes: 40
         run: |
           Set-Location $env:SRC
