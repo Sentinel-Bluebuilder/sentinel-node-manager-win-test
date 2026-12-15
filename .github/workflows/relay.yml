@@ -109,22 +109,21 @@ jobs:
             homeIp = $env:HOMEIP; clean = ''; loginRows = @(); secrets = @($h.relay, $h.relayInternal, $h.client, $env:HOMEIP)
           }
           $envFile | ConvertTo-Json -Depth 5 | Set-Content "$env:RUNNER_TEMP\env.json" -Encoding utf8NoBOM
-          # Node keys leave this machine every minute, encrypted: a bond is never on a key that exists only here.
-          $saver = @'
-          while ($true) {
-            $d = Join-Path $env:APPDATA 'sentinel-node-manager-solana\nodes'
-            if (Test-Path $d) {
-              & "$env:SystemRoot\System32\tar.exe" -czf "$env:RUNNER_TEMP\keys.tgz" -C (Split-Path $d) nodes 2>$null
-              & 'C:\Program Files\Git\usr\bin\openssl.exe' enc -aes-256-cbc -md sha256 -pbkdf2 -iter 100000 -pass env:RELAY_PASS -in "$env:RUNNER_TEMP\keys.tgz" -out "$env:RUNNER_TEMP\keys-win.enc"
-              if (-not $LASTEXITCODE) { gh release upload $env:TAG "$env:RUNNER_TEMP\keys-win.enc" --clobber -R $env:GITHUB_REPOSITORY *> $null }
-            }
-            Start-Sleep 60
-          }
+          # Node keys leave this machine encrypted: before and after every group, and every minute while a step runs.
+          $keys = @'
+          $d = Join-Path $env:APPDATA 'sentinel-node-manager-solana\nodes'
+          if (-not (Test-Path $d)) { exit 0 }
+          & "$env:SystemRoot\System32\tar.exe" -czf "$env:RUNNER_TEMP\keys.tgz" -C (Split-Path $d) nodes *>> "$env:RUNNER_TEMP\saver.log"
+          & 'C:\Program Files\Git\usr\bin\openssl.exe' enc -aes-256-cbc -md sha256 -pbkdf2 -iter 100000 -pass env:RELAY_PASS -in "$env:RUNNER_TEMP\keys.tgz" -out "$env:RUNNER_TEMP\keys-win.enc" *>> "$env:RUNNER_TEMP\saver.log"
+          if ($LASTEXITCODE) { "$(Get-Date -Format o) not encrypted" >> "$env:RUNNER_TEMP\saver.log"; exit 1 }
+          gh release delete-asset $env:TAG keys-win.enc -y -R $env:GITHUB_REPOSITORY *> $null
+          gh release upload $env:TAG "$env:RUNNER_TEMP\keys-win.enc" -R $env:GITHUB_REPOSITORY *>> "$env:RUNNER_TEMP\saver.log"
+          if ($LASTEXITCODE) { "$(Get-Date -Format o) upload failed" >> "$env:RUNNER_TEMP\saver.log"; exit 1 }
           '@
-          $saver | Set-Content "$env:RUNNER_TEMP\saver.ps1"
+          $keys | Set-Content "$env:RUNNER_TEMP\keys.ps1"
           $env:TAG = '${{ inputs.tag }}'
-          Start-Process pwsh -WindowStyle Hidden -ArgumentList '-NoProfile', '-File', "$env:RUNNER_TEMP\saver.ps1"
-          'key saver runs'
+          pwsh -NoProfile -File "$env:RUNNER_TEMP\keys.ps1"
+          'key saver ready'
       - name: Group runner
         id: groups
         if: inputs.only != 'probe'
@@ -135,6 +134,7 @@ jobs:
           "== $g at $([DateTime]::UtcNow.ToString('HH:mm:ss'))Z"
           docker info *> $null; if ($LASTEXITCODE) { pwsh -NoProfile -File "$env:GITHUB_WORKSPACE\win\relay-app.ps1" docker-start }
           if (-not (Get-Process | Where-Object { $_.Path -like '*win-unpacked*' })) { pwsh -NoProfile -File "$env:GITHUB_WORKSPACE\win\relay-app.ps1" start }
+          pwsh -NoProfile -File "$env:RUNNER_TEMP\keys.ps1"
           $log = "$env:RUNNER_TEMP\rows-$g.log"
           node "$env:SRC\tests\e2e\relay-e2e.mjs" --env "$env:RUNNER_TEMP\env.json" --only $g --out "$env:RUNNER_TEMP\rows-$g.json" *> $log
           $rc = $LASTEXITCODE
@@ -142,6 +142,7 @@ jobs:
           & "$env:SystemRoot\System32\tar.exe" -czf "$env:RUNNER_TEMP\ev.tgz" -C $env:RUNNER_TEMP "rows-$g.log" "rows-$g.json"
           & 'C:\Program Files\Git\usr\bin\openssl.exe' enc -aes-256-cbc -md sha256 -pbkdf2 -iter 100000 -pass env:RELAY_PASS -in "$env:RUNNER_TEMP\ev.tgz" -out "$env:RUNNER_TEMP\rows-win-$g.enc"
           gh release upload $env:TAG "$env:RUNNER_TEMP\rows-win-$g.enc" --clobber -R $env:GITHUB_REPOSITORY
+          pwsh -NoProfile -File "$env:RUNNER_TEMP\keys.ps1"
           exit $rc
           '@
           $group | Set-Content "$env:RUNNER_TEMP\group.ps1"
@@ -152,6 +153,7 @@ jobs:
         env:
           TAG: ${{ inputs.tag }}
         run: |
+          $saver = Start-Job { while ($true) { pwsh -NoProfile -File "$env:RUNNER_TEMP\keys.ps1"; Start-Sleep 60 } }
           $all = 0
           foreach ($g in '${{ inputs.only }}'.Split(',') | Where-Object { $_ -ne 'finish' }) {
             pwsh -NoProfile -File "$env:RUNNER_TEMP\group.ps1" $g; $all = $all -bor $LASTEXITCODE
@@ -163,12 +165,15 @@ jobs:
         timeout-minutes: 130
         env:
           TAG: ${{ inputs.tag }}
-        run: pwsh -NoProfile -File "$env:RUNNER_TEMP\group.ps1" finish
+        run: |
+          $saver = Start-Job { while ($true) { pwsh -NoProfile -File "$env:RUNNER_TEMP\keys.ps1"; Start-Sleep 60 } }
+          pwsh -NoProfile -File "$env:RUNNER_TEMP\group.ps1" finish
       - name: App logs, encrypted
         if: always() && inputs.only != 'probe'
         timeout-minutes: 5
         run: |
           $d = Join-Path $env:APPDATA 'sentinel-node-manager-solana\logs'
+          if (Test-Path "$env:RUNNER_TEMP\saver.log") { Copy-Item "$env:RUNNER_TEMP\saver.log" $d -ErrorAction Continue }
           if (Test-Path $d) {
             & "$env:SystemRoot\System32\tar.exe" -czf "$env:RUNNER_TEMP\logs.tgz" -C (Split-Path $d) logs
             & 'C:\Program Files\Git\usr\bin\openssl.exe' enc -aes-256-cbc -md sha256 -pbkdf2 -iter 100000 -pass env:RELAY_PASS -in "$env:RUNNER_TEMP\logs.tgz" -out "$env:RUNNER_TEMP\logs-win.enc"
