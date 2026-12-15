@@ -89,6 +89,7 @@ jobs:
           Set-NetFirewallProfile -All -Enabled True -DefaultInboundAction Block -DefaultOutboundAction Allow
           (Get-NetFirewallProfile | ForEach-Object { "$($_.Name) $($_.Enabled) $($_.DefaultInboundAction)" }) -join '; '
       - name: App, wallet, test settings, key saver
+        id: app
         if: inputs.only != 'probe'
         timeout-minutes: 6
         run: |
@@ -124,23 +125,45 @@ jobs:
           $env:TAG = '${{ inputs.tag }}'
           Start-Process pwsh -WindowStyle Hidden -ArgumentList '-NoProfile', '-File', "$env:RUNNER_TEMP\saver.ps1"
           'key saver runs'
+      - name: Group runner
+        id: groups
+        if: inputs.only != 'probe'
+        run: |
+          # One group: Docker and the app answer first, then the rows; the console shows only row names.
+          $group = @'
+          param($g)
+          "== $g at $([DateTime]::UtcNow.ToString('HH:mm:ss'))Z"
+          docker info *> $null; if ($LASTEXITCODE) { pwsh -NoProfile -File "$env:GITHUB_WORKSPACE\win\relay-app.ps1" docker-start }
+          if (-not (Get-Process | Where-Object { $_.Path -like '*win-unpacked*' })) { pwsh -NoProfile -File "$env:GITHUB_WORKSPACE\win\relay-app.ps1" start }
+          $log = "$env:RUNNER_TEMP\rows-$g.log"
+          node "$env:SRC\tests\e2e\relay-e2e.mjs" --env "$env:RUNNER_TEMP\env.json" --only $g --out "$env:RUNNER_TEMP\rows-$g.json" *> $log
+          $rc = $LASTEXITCODE
+          Get-Content $log | Where-Object { $_ -match '^(PASS|FAIL)  ' -or $_ -match '^\d+ passed' } | ForEach-Object { ($_ -split '  - ')[0] }
+          & "$env:SystemRoot\System32\tar.exe" -czf "$env:RUNNER_TEMP\ev.tgz" -C $env:RUNNER_TEMP "rows-$g.log" "rows-$g.json"
+          & 'C:\Program Files\Git\usr\bin\openssl.exe' enc -aes-256-cbc -md sha256 -pbkdf2 -iter 100000 -pass env:RELAY_PASS -in "$env:RUNNER_TEMP\ev.tgz" -out "$env:RUNNER_TEMP\rows-win-$g.enc"
+          gh release upload $env:TAG "$env:RUNNER_TEMP\rows-win-$g.enc" --clobber -R $env:GITHUB_REPOSITORY
+          exit $rc
+          '@
+          $group | Set-Content "$env:RUNNER_TEMP\group.ps1"
+          'group runner written'
       - name: Relay rows
         if: inputs.only != 'probe'
-        timeout-minutes: 300
+        timeout-minutes: 180
+        env:
+          TAG: ${{ inputs.tag }}
         run: |
           $all = 0
-          foreach ($g in '${{ inputs.only }}'.Split(',')) {
-            "== $g at $([DateTime]::UtcNow.ToString('HH:mm:ss'))Z"
-            if (-not (Get-Process | Where-Object { $_.Path -like '*win-unpacked*' })) { pwsh -NoProfile -File .\win\relay-app.ps1 start }
-            $log = "$env:RUNNER_TEMP\rows-$g.log"
-            node "$env:SRC\tests\e2e\relay-e2e.mjs" --env "$env:RUNNER_TEMP\env.json" --only $g --out "$env:RUNNER_TEMP\rows-$g.json" *> $log
-            $rc = $LASTEXITCODE; $all = $all -bor $rc
-            Get-Content $log | Where-Object { $_ -match '^(PASS|FAIL)  ' -or $_ -match '^\d+ passed' } | ForEach-Object { ($_ -split '  - ')[0] }
-            & "$env:SystemRoot\System32\tar.exe" -czf "$env:RUNNER_TEMP\ev.tgz" -C $env:RUNNER_TEMP "rows-$g.log" "rows-$g.json"
-            & 'C:\Program Files\Git\usr\bin\openssl.exe' enc -aes-256-cbc -md sha256 -pbkdf2 -iter 100000 -pass env:RELAY_PASS -in "$env:RUNNER_TEMP\ev.tgz" -out "$env:RUNNER_TEMP\rows-win-$g.enc"
-            gh release upload '${{ inputs.tag }}' "$env:RUNNER_TEMP\rows-win-$g.enc" --clobber -R $env:GITHUB_REPOSITORY
+          foreach ($g in '${{ inputs.only }}'.Split(',') | Where-Object { $_ -ne 'finish' }) {
+            pwsh -NoProfile -File "$env:RUNNER_TEMP\group.ps1" $g; $all = $all -bor $LASTEXITCODE
           }
           exit $all
+      - name: Finish, every bond back
+        # Runs also after rows that failed or ran out of time: a node is never left with its bond on this machine.
+        if: always() && steps.app.outcome == 'success' && steps.groups.outcome == 'success' && contains(inputs.only, 'finish')
+        timeout-minutes: 130
+        env:
+          TAG: ${{ inputs.tag }}
+        run: pwsh -NoProfile -File "$env:RUNNER_TEMP\group.ps1" finish
       - name: App logs, encrypted
         if: always() && inputs.only != 'probe'
         timeout-minutes: 5
