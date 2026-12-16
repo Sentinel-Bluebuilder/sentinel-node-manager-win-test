@@ -49,26 +49,11 @@ jobs:
           New-Item -ItemType Junction -Path "$rig\src-frozen" -Target $env:SRC | Out-Null
           'gha' > "$rig\source.txt"
           "SWEEP_RIG=$rig" >> $env:GITHUB_ENV
-      - name: 'Film: Earnings tab switches'
+      - name: 'Film: Earnings tabs opened again without a reload'
         timeout-minutes: 8
         continue-on-error: true
-        env: { SWEEP_RUN: gha, SWEEP_TAG: earnings-tabs, SWEEP_NAVFILM: '1', SWEEP_NAVFILM_TABS: '/inspect/earnings/all', SWEEP_FILM_AT: '30,80,140,220,320,500,900' }
-        run: Set-Location $env:SRC; node tests/e2e/ui-sweep/run.mjs sim triage *> "$env:RUNNER_TEMP\film-1.log"; "exit $LASTEXITCODE"
-      - name: 'Film: Earnings tabs a second round (the kept answers)'
-        timeout-minutes: 8
-        continue-on-error: true
-        env: { SWEEP_RUN: gha, SWEEP_TAG: earnings-tabs-2, SWEEP_NAVFILM: '1', SWEEP_NAVFILM_TABS: '/inspect/earnings/all,/inspect/earnings/all', SWEEP_FILM_AT: '30,80,140,220,320,500,900' }
-        run: Set-Location $env:SRC; node tests/e2e/ui-sweep/run.mjs sim triage *> "$env:RUNNER_TEMP\film-2.log"; "exit $LASTEXITCODE"
-      - name: 'Film: sidebar, timed and profiled (Network)'
-        timeout-minutes: 10
-        continue-on-error: true
-        env: { SWEEP_RUN: gha, SWEEP_TAG: sidebar, SWEEP_NAVFILM: '1', SWEEP_NAVFILM_SIDEBAR: '1', SWEEP_NAVFILM_TABS: 'none', SWEEP_PROFILE: '1', SWEEP_FILM_AT: '16,40,80,120,180,260,360,480,700,1000' }
-        run: Set-Location $env:SRC; node tests/e2e/ui-sweep/run.mjs sim triage *> "$env:RUNNER_TEMP\film-3.log"; "exit $LASTEXITCODE"
-      - name: 'Film: refresh of System, Network, Subscriptions'
-        timeout-minutes: 8
-        continue-on-error: true
-        env: { SWEEP_RUN: gha, SWEEP_TAG: refresh, SWEEP_FILM: '/inspect/system,/inspect/settings/network,/inspect/earnings/subscriptions', SWEEP_FILM_AT: '150,300,500,800,1200,1800,2600,4000' }
-        run: Set-Location $env:SRC; node tests/e2e/ui-sweep/run.mjs sim triage *> "$env:RUNNER_TEMP\film-4.log"; "exit $LASTEXITCODE"
+        env: { SWEEP_RUN: gha, SWEEP_TAG: earnings-seq, SWEEP_NAVFILM: '1', SWEEP_NAVFILM_TABS: '/inspect/earnings/all', SWEEP_NAVFILM_SEQ: '3,0,3,2,3,2,4,6,4', SWEEP_FILM_AT: '30,80,140,220,320,500,900' }
+        run: Set-Location $env:SRC; node tests/e2e/ui-sweep/run.mjs sim triage *> "$env:RUNNER_TEMP\film-5.log"; "exit $LASTEXITCODE"
       - name: Encrypt and upload the frames
         if: always()
         run: |
