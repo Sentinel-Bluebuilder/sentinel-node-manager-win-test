@@ -1,0 +1,79 @@
+# Node Manager screen check in Simulation: builds the app from an encrypted source bundle, films page and tab
+# changes and refreshes off-screen, and uploads the frames encrypted. Started by hand only. No wallet, no chain,
+# no Docker: Simulation mode with the write-refusing hook. The console shows only step names and counts.
+name: ui-check
+on:
+  workflow_dispatch:
+    inputs:
+      tag: { description: 'release with the encrypted bundle', required: true }
+      sha: { description: 'sha256 of the bundle archive', required: true }
+permissions:
+  contents: write   # the encrypted results go to the bundle's release
+defaults:
+  run:
+    shell: pwsh
+jobs:
+  win:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELAY_PASS: ${{ secrets.RELAY_PASS }}
+    steps:
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+      - name: Fetch, check and open the bundle
+        timeout-minutes: 10
+        run: |
+          gh release download ${{ inputs.tag }} -p bundle.enc -R $env:GITHUB_REPOSITORY -D "$env:RUNNER_TEMP\dl"
+          & 'C:\Program Files\Git\usr\bin\openssl.exe' enc -d -aes-256-cbc -md sha256 -pbkdf2 -iter 100000 -pass env:RELAY_PASS -in "$env:RUNNER_TEMP\dl\bundle.enc" -out "$env:RUNNER_TEMP\b.tgz"; if ($LASTEXITCODE) { throw 'bundle not opened' }
+          if ((Get-FileHash "$env:RUNNER_TEMP\b.tgz").Hash -ne '${{ inputs.sha }}') { throw 'hash mismatch' }
+          $b = "$env:RUNNER_TEMP\b"; New-Item -ItemType Directory $b | Out-Null
+          & "$env:SystemRoot\System32\tar.exe" -xzf "$env:RUNNER_TEMP\b.tgz" -C $b
+          "SRC=$b" >> $env:GITHUB_ENV
+      - name: Install and build
+        timeout-minutes: 25
+        run: |
+          Set-Location $env:SRC
+          npm ci --no-audit --no-fund *> "$env:RUNNER_TEMP\build.log"; if ($LASTEXITCODE) { Get-Content "$env:RUNNER_TEMP\build.log" -Tail 30; throw 'npm ci failed' }
+          npx electron-vite build *>> "$env:RUNNER_TEMP\build.log"; if ($LASTEXITCODE) { Get-Content "$env:RUNNER_TEMP\build.log" -Tail 30; throw 'build failed' }
+          if (-not (Test-Path 'out\renderer\index.html')) { throw 'no renderer build' }
+      - name: Rig
+        run: |
+          $rig = "$env:RUNNER_TEMP\nm-ui-sweep\rig"; New-Item -ItemType Directory $rig -Force | Out-Null
+          # The rig's app copy and frozen source are this unpacked tree itself.
+          New-Item -ItemType Junction -Path "$rig\app" -Target $env:SRC | Out-Null
+          New-Item -ItemType Junction -Path "$rig\src-frozen" -Target $env:SRC | Out-Null
+          'gha' > "$rig\source.txt"
+          "SWEEP_RIG=$rig" >> $env:GITHUB_ENV
+      - name: 'Film: Earnings tab switches'
+        timeout-minutes: 8
+        continue-on-error: true
+        env: { SWEEP_RUN: gha, SWEEP_TAG: earnings-tabs, SWEEP_NAVFILM: '1', SWEEP_NAVFILM_TABS: '/inspect/earnings/all', SWEEP_FILM_AT: '30,80,140,220,320,500,900' }
+        run: Set-Location $env:SRC; node tests/e2e/ui-sweep/run.mjs sim triage *> "$env:RUNNER_TEMP\film-1.log"; "exit $LASTEXITCODE"
+      - name: 'Film: Earnings tabs a second round (the kept answers)'
+        timeout-minutes: 8
+        continue-on-error: true
+        env: { SWEEP_RUN: gha, SWEEP_TAG: earnings-tabs-2, SWEEP_NAVFILM: '1', SWEEP_NAVFILM_TABS: '/inspect/earnings/all,/inspect/earnings/all', SWEEP_FILM_AT: '30,80,140,220,320,500,900' }
+        run: Set-Location $env:SRC; node tests/e2e/ui-sweep/run.mjs sim triage *> "$env:RUNNER_TEMP\film-2.log"; "exit $LASTEXITCODE"
+      - name: 'Film: sidebar, timed and profiled (Network)'
+        timeout-minutes: 10
+        continue-on-error: true
+        env: { SWEEP_RUN: gha, SWEEP_TAG: sidebar, SWEEP_NAVFILM: '1', SWEEP_NAVFILM_SIDEBAR: '1', SWEEP_NAVFILM_TABS: 'none', SWEEP_PROFILE: '1', SWEEP_FILM_AT: '16,40,80,120,180,260,360,480,700,1000' }
+        run: Set-Location $env:SRC; node tests/e2e/ui-sweep/run.mjs sim triage *> "$env:RUNNER_TEMP\film-3.log"; "exit $LASTEXITCODE"
+      - name: 'Film: refresh of System, Network, Subscriptions'
+        timeout-minutes: 8
+        continue-on-error: true
+        env: { SWEEP_RUN: gha, SWEEP_TAG: refresh, SWEEP_FILM: '/inspect/system,/inspect/settings/network,/inspect/earnings/subscriptions', SWEEP_FILM_AT: '150,300,500,800,1200,1800,2600,4000' }
+        run: Set-Location $env:SRC; node tests/e2e/ui-sweep/run.mjs sim triage *> "$env:RUNNER_TEMP\film-4.log"; "exit $LASTEXITCODE"
+      - name: Encrypt and upload the frames
+        if: always()
+        run: |
+          $r = "$env:RUNNER_TEMP\res"; New-Item -ItemType Directory $r -Force | Out-Null
+          Copy-Item "$env:RUNNER_TEMP\nm-ui-sweep\gha" "$r\gha" -Recurse -ErrorAction SilentlyContinue
+          Copy-Item "$env:RUNNER_TEMP\*.log" $r -ErrorAction SilentlyContinue
+          Copy-Item "$env:SWEEP_RIG\*.log" $r -ErrorAction SilentlyContinue
+          "files: $((Get-ChildItem $r -Recurse -File).Count)"
+          & "$env:SystemRoot\System32\tar.exe" -czf "$env:RUNNER_TEMP\res.tgz" -C $r .
+          & 'C:\Program Files\Git\usr\bin\openssl.exe' enc -aes-256-cbc -md sha256 -pbkdf2 -iter 100000 -pass env:RELAY_PASS -in "$env:RUNNER_TEMP\res.tgz" -out "$env:RUNNER_TEMP\results.enc"
+          gh release upload ${{ inputs.tag }} "$env:RUNNER_TEMP\results.enc" --clobber -R $env:GITHUB_REPOSITORY
