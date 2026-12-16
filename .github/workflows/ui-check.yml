@@ -49,11 +49,11 @@ jobs:
           New-Item -ItemType Junction -Path "$rig\src-frozen" -Target $env:SRC | Out-Null
           'gha' > "$rig\source.txt"
           "SWEEP_RIG=$rig" >> $env:GITHUB_ENV
-      - name: 'Film: window reload on every Earnings tab'
-        timeout-minutes: 12
+      - name: 'Film: window reload on every page'
+        timeout-minutes: 25
         continue-on-error: true
-        env: { SWEEP_RUN: gha, SWEEP_TAG: earnings-reload, SWEEP_FILM: '/inspect/earnings/all,/inspect/earnings/nodes,/inspect/earnings/p2p,/inspect/earnings/subscriptions,/inspect/earnings/fees,/inspect/earnings/withdrawals,/inspect/earnings/history,/inspect/overview', SWEEP_FILM_AT: '150,300,450,650,900,1300,2000,3200' }
-        run: Set-Location $env:SRC; node tests/e2e/ui-sweep/run.mjs sim triage *> "$env:RUNNER_TEMP\film-6.log"; "exit $LASTEXITCODE"
+        env: { SWEEP_RUN: gha, SWEEP_TAG: all-reload, SWEEP_FILM: 'all', SWEEP_FILM_AT: '150,300,450,650,900,1300,2000,3200' }
+        run: Set-Location $env:SRC; node tests/e2e/ui-sweep/run.mjs sim triage *> "$env:RUNNER_TEMP\film-7.log"; "exit $LASTEXITCODE"
       - name: Encrypt and upload the frames
         if: always()
         run: |
