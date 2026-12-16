@@ -49,11 +49,15 @@ jobs:
           New-Item -ItemType Junction -Path "$rig\src-frozen" -Target $env:SRC | Out-Null
           'gha' > "$rig\source.txt"
           "SWEEP_RIG=$rig" >> $env:GITHUB_ENV
-      - name: 'Film: Earnings tabs opened again without a reload'
+      - name: 'Film: Fees first visit and again'
         timeout-minutes: 8
         continue-on-error: true
-        env: { SWEEP_RUN: gha, SWEEP_TAG: earnings-seq, SWEEP_NAVFILM: '1', SWEEP_NAVFILM_TABS: '/inspect/earnings/all', SWEEP_NAVFILM_SEQ: '3,0,3,2,3,2,4,6,4', SWEEP_FILM_AT: '30,80,140,220,320,500,900' }
+        env: { SWEEP_RUN: gha, SWEEP_TAG: earnings-fees, SWEEP_NAVFILM: '1', SWEEP_NAVFILM_TABS: '/inspect/earnings/all', SWEEP_NAVFILM_SEQ: '4,0,4', SWEEP_FILM_AT: '30,80,140,220,320,500,900' }
         run: Set-Location $env:SRC; node tests/e2e/ui-sweep/run.mjs sim triage *> "$env:RUNNER_TEMP\film-5.log"; "exit $LASTEXITCODE"
+      - name: Renderer test suite
+        timeout-minutes: 20
+        continue-on-error: true
+        run: Set-Location $env:SRC; npx vitest run tests/renderer *> "$env:RUNNER_TEMP\vitest.log"; "exit $LASTEXITCODE"
       - name: Encrypt and upload the frames
         if: always()
         run: |
