@@ -38,6 +38,9 @@ jobs:
           npm ci --no-audit --no-fund *> "$env:RUNNER_TEMP\build.log"; if ($LASTEXITCODE) { Get-Content "$env:RUNNER_TEMP\build.log" -Tail 30; throw 'npm ci failed' }
           npx electron-vite build *>> "$env:RUNNER_TEMP\build.log"; if ($LASTEXITCODE) { Get-Content "$env:RUNNER_TEMP\build.log" -Tail 30; throw 'build failed' }
           if (-not (Test-Path 'out\renderer\index.html')) { throw 'no renderer build' }
+          # Electron's binary download can be skipped by npm ci; fetch it now and prove it is there.
+          if (-not (Test-Path 'node_modules\electron\dist\electron.exe')) { node node_modules\electron\install.js *>> "$env:RUNNER_TEMP\build.log" }
+          if (-not (Test-Path 'node_modules\electron\dist\electron.exe')) { Get-Content "$env:RUNNER_TEMP\build.log" -Tail 20; throw 'no electron.exe' }
       - name: Rig
         run: |
           $rig = "$env:RUNNER_TEMP\nm-ui-sweep\rig"; New-Item -ItemType Directory $rig -Force | Out-Null
