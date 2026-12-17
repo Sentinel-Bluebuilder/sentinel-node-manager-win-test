@@ -61,23 +61,44 @@ jobs:
         continue-on-error: true
         env: { SWEEP_RUN: gha, SWEEP_TAG: gm }
         run: Set-Location $env:SRC; node tests/e2e/ui-sweep/run.mjs normal triage *> "$env:RUNNER_TEMP\gm-normal-triage.log"; "exit $LASTEXITCODE"
-      - name: 'God mode: Simulation, clicks'
+      - name: 'God mode: Simulation, clicks, Earnings / node page / Usage'
         timeout-minutes: 70
         continue-on-error: true
-        env: { SWEEP_RUN: gha, SWEEP_TAG: gm }
-        run: Set-Location $env:SRC; node tests/e2e/ui-sweep/run.mjs sim clicks *> "$env:RUNNER_TEMP\gm-sim-clicks.log"; "exit $LASTEXITCODE"
+        env: { SWEEP_RUN: gha, SWEEP_TAG: gm-a, SWEEP_ONLY: '^/inspect/(earnings|node-details|usage)' }
+        run: Set-Location $env:SRC; node tests/e2e/ui-sweep/run.mjs sim clicks *> "$env:RUNNER_TEMP\gm-sim-clicks-a.log"; "exit $LASTEXITCODE"
+      - name: 'God mode: Simulation, clicks, every other page'
+        timeout-minutes: 70
+        continue-on-error: true
+        env: { SWEEP_RUN: gha, SWEEP_TAG: gm-b, SWEEP_ONLY: '^/inspect/(?!earnings|node-details|usage)' }
+        run: Set-Location $env:SRC; node tests/e2e/ui-sweep/run.mjs sim clicks *> "$env:RUNNER_TEMP\gm-sim-clicks-b.log"; "exit $LASTEXITCODE"
       - name: Renderer test suite
         timeout-minutes: 20
         continue-on-error: true
         run: Set-Location $env:SRC; npx vitest run tests/renderer *> "$env:RUNNER_TEMP\vitest.log"; "exit $LASTEXITCODE"
-      - name: Encrypt and upload the frames
+      - name: Encrypt and upload the results
         if: always()
         run: |
+          # Small part: logs, god mode's run-level reports and its own findings queue per pass (read first).
           $r = "$env:RUNNER_TEMP\res"; New-Item -ItemType Directory $r -Force | Out-Null
-          Copy-Item "$env:RUNNER_TEMP\nm-ui-sweep\gha" "$r\gha" -Recurse -ErrorAction SilentlyContinue
+          $gm = "$env:SRC\..\frontend-god-mode\cli\godmode.mjs"
+          foreach ($pass in Get-ChildItem "$env:RUNNER_TEMP\nm-ui-sweep\gha" -Directory -ErrorAction SilentlyContinue) {
+            $d = New-Item -ItemType Directory "$r\$($pass.Name)" -Force
+            Copy-Item "$($pass.FullName)\*.log", "$($pass.FullName)\plan.json" $d -ErrorAction SilentlyContinue
+            $profile = "$env:LOCALAPPDATA\FrontendGodMode\profiles\node-manager-solana-$($pass.Name).json"
+            foreach ($run in Get-ChildItem "$($pass.FullName)\godmode\runs" -Directory -ErrorAction SilentlyContinue) {
+              $rd = New-Item -ItemType Directory "$d\$($run.Name)" -Force
+              Copy-Item "$($run.FullName)\*.json", "$($run.FullName)\*.jsonl" $rd -ErrorAction SilentlyContinue
+              node $gm queue $profile --run-id $run.Name --evidence "$($pass.FullName)\godmode" --limit 100 *> "$rd\queue.txt"
+            }
+          }
           Copy-Item "$env:RUNNER_TEMP\*.log" $r -ErrorAction SilentlyContinue
           Copy-Item "$env:SWEEP_RIG\*.log" $r -ErrorAction SilentlyContinue
           "files: $((Get-ChildItem $r -Recurse -File).Count)"
           & "$env:SystemRoot\System32\tar.exe" -czf "$env:RUNNER_TEMP\res.tgz" -C $r .
           & 'C:\Program Files\Git\usr\bin\openssl.exe' enc -aes-256-cbc -md sha256 -pbkdf2 -iter 100000 -pass env:RELAY_PASS -in "$env:RUNNER_TEMP\res.tgz" -out "$env:RUNNER_TEMP\results.enc"
           gh release upload ${{ inputs.tag }} "$env:RUNNER_TEMP\results.enc" --clobber -R $env:GITHUB_REPOSITORY
+          # Full evidence (frames): encrypted, in parts under GitHub's 2 GB asset limit; downloaded only when needed.
+          & "$env:SystemRoot\System32\tar.exe" -czf "$env:RUNNER_TEMP\ev.tgz" -C "$env:RUNNER_TEMP\nm-ui-sweep" gha
+          & 'C:\Program Files\Git\usr\bin\openssl.exe' enc -aes-256-cbc -md sha256 -pbkdf2 -iter 100000 -pass env:RELAY_PASS -in "$env:RUNNER_TEMP\ev.tgz" -out "$env:RUNNER_TEMP\ev.enc"
+          & 'C:\Program Files\Git\usr\bin\split.exe' -b 1900m -d "$env:RUNNER_TEMP\ev.enc" "$env:RUNNER_TEMP\evidence.enc.part"
+          foreach ($part in Get-ChildItem "$env:RUNNER_TEMP\evidence.enc.part*") { gh release upload ${{ inputs.tag }} $part.FullName --clobber -R $env:GITHUB_REPOSITORY }
