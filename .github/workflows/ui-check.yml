@@ -1,5 +1,5 @@
-# Node Manager screen check in Simulation: builds the app from an encrypted source bundle, films page and tab
-# changes and refreshes off-screen, and uploads the frames encrypted. Started by hand only. No wallet, no chain,
+# Node Manager screen check: builds the app from an encrypted source bundle (app + Frontend God Mode), runs god
+# mode's own audits off-screen, and uploads the evidence encrypted. Started by hand only. No wallet, no chain,
 # no Docker: Simulation mode with the write-refusing hook. The console shows only step names and counts.
 name: ui-check
 on:
@@ -15,7 +15,7 @@ defaults:
 jobs:
   win:
     runs-on: windows-2025
-    timeout-minutes: 60
+    timeout-minutes: 300
     env:
       GH_TOKEN: ${{ github.token }}
       RELAY_PASS: ${{ secrets.RELAY_PASS }}
@@ -30,7 +30,9 @@ jobs:
           if ((Get-FileHash "$env:RUNNER_TEMP\b.tgz").Hash -ne '${{ inputs.sha }}') { throw 'hash mismatch' }
           $b = "$env:RUNNER_TEMP\b"; New-Item -ItemType Directory $b | Out-Null
           & "$env:SystemRoot\System32\tar.exe" -xzf "$env:RUNNER_TEMP\b.tgz" -C $b
-          "SRC=$b" >> $env:GITHUB_ENV
+          # The bundle holds the app and god mode side by side, as on the workstation (the rig finds ../frontend-god-mode).
+          if (-not (Test-Path "$b\frontend-god-mode\cli\godmode.mjs")) { throw 'no god mode in the bundle' }
+          "SRC=$b\sentinel-node-manager-solana" >> $env:GITHUB_ENV
       - name: Install and build
         timeout-minutes: 25
         run: |
@@ -49,11 +51,21 @@ jobs:
           New-Item -ItemType Junction -Path "$rig\src-frozen" -Target $env:SRC | Out-Null
           'gha' > "$rig\source.txt"
           "SWEEP_RIG=$rig" >> $env:GITHUB_ENV
-      - name: 'Film: window reload on every page'
-        timeout-minutes: 25
+      - name: 'God mode: Simulation, refresh, every route and node state'
+        timeout-minutes: 70
         continue-on-error: true
-        env: { SWEEP_RUN: gha, SWEEP_TAG: all-reload, SWEEP_FILM: 'all', SWEEP_FILM_AT: '150,300,450,650,900,1300,2000,3200' }
-        run: Set-Location $env:SRC; node tests/e2e/ui-sweep/run.mjs sim triage *> "$env:RUNNER_TEMP\film-7.log"; "exit $LASTEXITCODE"
+        env: { SWEEP_RUN: gha, SWEEP_TAG: gm }
+        run: Set-Location $env:SRC; node tests/e2e/ui-sweep/run.mjs sim triage *> "$env:RUNNER_TEMP\gm-sim-triage.log"; "exit $LASTEXITCODE"
+      - name: 'God mode: normal mode, refresh'
+        timeout-minutes: 70
+        continue-on-error: true
+        env: { SWEEP_RUN: gha, SWEEP_TAG: gm }
+        run: Set-Location $env:SRC; node tests/e2e/ui-sweep/run.mjs normal triage *> "$env:RUNNER_TEMP\gm-normal-triage.log"; "exit $LASTEXITCODE"
+      - name: 'God mode: Simulation, clicks'
+        timeout-minutes: 70
+        continue-on-error: true
+        env: { SWEEP_RUN: gha, SWEEP_TAG: gm }
+        run: Set-Location $env:SRC; node tests/e2e/ui-sweep/run.mjs sim clicks *> "$env:RUNNER_TEMP\gm-sim-clicks.log"; "exit $LASTEXITCODE"
       - name: Renderer test suite
         timeout-minutes: 20
         continue-on-error: true
