@@ -71,6 +71,30 @@ jobs:
         continue-on-error: true
         env: { SWEEP_RUN: gha, SWEEP_TAG: gm-b, SWEEP_ONLY: '^/inspect/(?!earnings|node-details|usage)' }
         run: Set-Location $env:SRC; node tests/e2e/ui-sweep/run.mjs sim clicks *> "$env:RUNNER_TEMP\gm-sim-clicks-b.log"; "exit $LASTEXITCODE"
+      - name: Loading intervals per cell (small summary, read on the workstation)
+        if: always()
+        continue-on-error: true
+        run: |
+          $js = @'
+          import fs from 'node:fs'; import path from 'node:path';
+          const root = process.argv[2], out = [];
+          const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const f = path.join(d, e.name);
+            if (e.isDirectory()) walk(f); else if (e.name === 'observation.json' && !f.includes('interactions')) scan(f); } };
+          function scan(f) {
+            let o; try { o = JSON.parse(fs.readFileSync(f, 'utf8')); } catch (err) { out.push({ file: f, error: String(err) }); return; }
+            const frames = o.trace?.frames ?? [], open = new Map(), spans = [];
+            for (const fr of frames) { const z = new Set(fr.loadingZones ?? []);
+              for (const k of z) if (!open.has(k)) open.set(k, fr.t);
+              for (const [k, t] of open) if (!z.has(k)) { spans.push({ zone: k, from: Math.round(t), to: Math.round(fr.t) }); open.delete(k); } }
+            const last = frames.at(-1)?.t ?? 0; for (const [k, t] of open) spans.push({ zone: k, from: Math.round(t), to: Math.round(last), open: true });
+            out.push({ pass: f.split(path.sep).find((x) => x.endsWith('-gm') || x.includes('-gm-')), route: o.requestedRoute, viewport: o.viewport?.id ?? o.viewport, spans });
+          }
+          walk(root); fs.writeFileSync(path.join(root, 'loading-intervals.json'), JSON.stringify(out));
+          console.log('cells', out.length);
+          '@
+          Set-Content -Path "$env:RUNNER_TEMP\intervals.mjs" -Value $js -Encoding utf8
+          node "$env:RUNNER_TEMP\intervals.mjs" "$env:RUNNER_TEMP\nm-ui-sweep\gha"
+          Copy-Item "$env:RUNNER_TEMP\nm-ui-sweep\gha\loading-intervals.json" "$env:RUNNER_TEMP\loading-intervals.log" -ErrorAction SilentlyContinue
       - name: Renderer test suite
         timeout-minutes: 20
         continue-on-error: true
