@@ -14,8 +14,13 @@ defaults:
     shell: pwsh
 jobs:
   win:
+    # One job per pass, side by side: about 45 minutes instead of 2 hours.
+    strategy:
+      fail-fast: false
+      matrix: { pass: [sim, normal, clicks-a, clicks-b, suite] }
+    name: ${{ matrix.pass }}
     runs-on: windows-2025
-    timeout-minutes: 300
+    timeout-minutes: 120
     env:
       GH_TOKEN: ${{ github.token }}
       RELAY_PASS: ${{ secrets.RELAY_PASS }}
@@ -52,27 +57,31 @@ jobs:
           'gha' > "$rig\source.txt"
           "SWEEP_RIG=$rig" >> $env:GITHUB_ENV
       - name: 'God mode: Simulation, refresh, every route and node state'
+        if: matrix.pass == 'sim'
         timeout-minutes: 70
         continue-on-error: true
         env: { SWEEP_RUN: gha, SWEEP_TAG: gm }
         run: Set-Location $env:SRC; node tests/e2e/ui-sweep/run.mjs sim triage *> "$env:RUNNER_TEMP\gm-sim-triage.log"; "exit $LASTEXITCODE"
       - name: 'God mode: normal mode, refresh'
+        if: matrix.pass == 'normal'
         timeout-minutes: 70
         continue-on-error: true
         env: { SWEEP_RUN: gha, SWEEP_TAG: gm }
         run: Set-Location $env:SRC; node tests/e2e/ui-sweep/run.mjs normal triage *> "$env:RUNNER_TEMP\gm-normal-triage.log"; "exit $LASTEXITCODE"
       - name: 'God mode: Simulation, clicks, Earnings / node page / Usage'
+        if: matrix.pass == 'clicks-a'
         timeout-minutes: 70
         continue-on-error: true
         env: { SWEEP_RUN: gha, SWEEP_TAG: gm-a, SWEEP_ONLY: '^/inspect/(earnings|node-details|usage)' }
         run: Set-Location $env:SRC; node tests/e2e/ui-sweep/run.mjs sim clicks *> "$env:RUNNER_TEMP\gm-sim-clicks-a.log"; "exit $LASTEXITCODE"
       - name: 'God mode: Simulation, clicks, every other page'
+        if: matrix.pass == 'clicks-b'
         timeout-minutes: 70
         continue-on-error: true
         env: { SWEEP_RUN: gha, SWEEP_TAG: gm-b, SWEEP_ONLY: '^/inspect/(?!earnings|node-details|usage)' }
         run: Set-Location $env:SRC; node tests/e2e/ui-sweep/run.mjs sim clicks *> "$env:RUNNER_TEMP\gm-sim-clicks-b.log"; "exit $LASTEXITCODE"
       - name: Loading intervals per cell (small summary, read on the workstation)
-        if: always()
+        if: always() && matrix.pass != 'suite'
         continue-on-error: true
         run: |
           $js = @'
@@ -96,6 +105,7 @@ jobs:
           node "$env:RUNNER_TEMP\intervals.mjs" "$env:RUNNER_TEMP\nm-ui-sweep\gha"
           Copy-Item "$env:RUNNER_TEMP\nm-ui-sweep\gha\loading-intervals.json" "$env:RUNNER_TEMP\loading-intervals.log" -ErrorAction SilentlyContinue
       - name: Renderer test suite
+        if: matrix.pass == 'suite'
         timeout-minutes: 20
         continue-on-error: true
         run: Set-Location $env:SRC; npx vitest run tests/renderer *> "$env:RUNNER_TEMP\vitest.log"; "exit $LASTEXITCODE"
@@ -112,6 +122,10 @@ jobs:
             foreach ($run in Get-ChildItem "$($pass.FullName)\godmode\runs" -Directory -ErrorAction SilentlyContinue) {
               $rd = New-Item -ItemType Directory "$d\$($run.Name)" -Force
               Copy-Item "$($run.FullName)\*.json", "$($run.FullName)\*.jsonl" $rd -ErrorAction SilentlyContinue
+              # Why a cell was not measured: its request-gate record, only when unhealthy.
+              foreach ($g in Get-ChildItem $run.FullName -Recurse -Filter 'refresh-request-gate.json') {
+                if ((Get-Content $g.FullName -Raw | ConvertFrom-Json).healthy -eq $false) { Copy-Item $g.FullName "$rd\gate-$($g.Directory.Name).json" }
+              }
               node $gm queue $profile --run-id $run.Name --evidence "$($pass.FullName)\godmode" --limit 100 *> "$rd\queue.txt"
             }
           }
@@ -119,10 +133,11 @@ jobs:
           Copy-Item "$env:SWEEP_RIG\*.log" $r -ErrorAction SilentlyContinue
           "files: $((Get-ChildItem $r -Recurse -File).Count)"
           & "$env:SystemRoot\System32\tar.exe" -czf "$env:RUNNER_TEMP\res.tgz" -C $r .
-          & 'C:\Program Files\Git\usr\bin\openssl.exe' enc -aes-256-cbc -md sha256 -pbkdf2 -iter 100000 -pass env:RELAY_PASS -in "$env:RUNNER_TEMP\res.tgz" -out "$env:RUNNER_TEMP\results.enc"
-          gh release upload ${{ inputs.tag }} "$env:RUNNER_TEMP\results.enc" --clobber -R $env:GITHUB_REPOSITORY
+          & 'C:\Program Files\Git\usr\bin\openssl.exe' enc -aes-256-cbc -md sha256 -pbkdf2 -iter 100000 -pass env:RELAY_PASS -in "$env:RUNNER_TEMP\res.tgz" -out "$env:RUNNER_TEMP\results-${{ matrix.pass }}.enc"
+          gh release upload ${{ inputs.tag }} "$env:RUNNER_TEMP\results-${{ matrix.pass }}.enc" --clobber -R $env:GITHUB_REPOSITORY
+          if ('${{ matrix.pass }}' -eq 'suite') { exit 0 }
           # Full evidence (frames): encrypted, in parts under GitHub's 2 GB asset limit; downloaded only when needed.
           & "$env:SystemRoot\System32\tar.exe" -czf "$env:RUNNER_TEMP\ev.tgz" -C "$env:RUNNER_TEMP\nm-ui-sweep" gha
           & 'C:\Program Files\Git\usr\bin\openssl.exe' enc -aes-256-cbc -md sha256 -pbkdf2 -iter 100000 -pass env:RELAY_PASS -in "$env:RUNNER_TEMP\ev.tgz" -out "$env:RUNNER_TEMP\ev.enc"
-          & 'C:\Program Files\Git\usr\bin\split.exe' -b 1900m -d "$env:RUNNER_TEMP\ev.enc" "$env:RUNNER_TEMP\evidence.enc.part"
-          foreach ($part in Get-ChildItem "$env:RUNNER_TEMP\evidence.enc.part*") { gh release upload ${{ inputs.tag }} $part.FullName --clobber -R $env:GITHUB_REPOSITORY }
+          & 'C:\Program Files\Git\usr\bin\split.exe' -b 1900m -d "$env:RUNNER_TEMP\ev.enc" "$env:RUNNER_TEMP\evidence-${{ matrix.pass }}.enc.part"
+          foreach ($part in Get-ChildItem "$env:RUNNER_TEMP\evidence-${{ matrix.pass }}.enc.part*") { gh release upload ${{ inputs.tag }} $part.FullName --clobber -R $env:GITHUB_REPOSITORY }
