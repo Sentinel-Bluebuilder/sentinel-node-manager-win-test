@@ -7,6 +7,7 @@ on:
     inputs:
       tag: { description: 'release with the encrypted bundle', required: true }
       sha: { description: 'sha256 of the bundle archive', required: true }
+      passes: { description: 'which jobs to run (JSON list)', required: false, default: '["inspect","sim","normal","clicks-a","clicks-b","suite"]' }
 permissions:
   contents: write   # the encrypted results go to the bundle's release
 defaults:
@@ -17,7 +18,7 @@ jobs:
     # One job per pass, side by side: about 45 minutes instead of 2 hours.
     strategy:
       fail-fast: false
-      matrix: { pass: [sim, normal, clicks-a, clicks-b, suite] }
+      matrix: { pass: '${{ fromJSON(inputs.passes) }}' }
     name: ${{ matrix.pass }}
     runs-on: windows-2025
     timeout-minutes: 120
@@ -56,6 +57,15 @@ jobs:
           New-Item -ItemType Junction -Path "$rig\src-frozen" -Target $env:SRC | Out-Null
           'gha' > "$rig\source.txt"
           "SWEEP_RIG=$rig" >> $env:GITHUB_ENV
+      - name: Screen inspection, every page at both window sizes
+        if: matrix.pass == 'inspect'
+        timeout-minutes: 40
+        continue-on-error: true
+        run: |
+          Set-Location $env:SRC
+          node tools/inspect/run.mjs --themes dark --data normal,live --user-data-dir "$env:RUNNER_TEMP\insp" *> "$env:RUNNER_TEMP\inspect.log"; "exit $LASTEXITCODE"
+          New-Item -ItemType Directory "$env:RUNNER_TEMP\res" -Force | Out-Null
+          Copy-Item "$env:RUNNER_TEMP\insp\inspect" "$env:RUNNER_TEMP\res\inspect" -Recurse -Exclude port.json -ErrorAction SilentlyContinue
       - name: 'God mode: Simulation, refresh, every route and node state'
         if: matrix.pass == 'sim'
         timeout-minutes: 70
@@ -81,7 +91,7 @@ jobs:
         env: { SWEEP_RUN: gha, SWEEP_TAG: gm-b, SWEEP_ONLY: '^/inspect/(?!earnings|node-details|usage)' }
         run: Set-Location $env:SRC; node tests/e2e/ui-sweep/run.mjs sim clicks *> "$env:RUNNER_TEMP\gm-sim-clicks-b.log"; "exit $LASTEXITCODE"
       - name: Loading intervals per cell (small summary, read on the workstation)
-        if: always() && matrix.pass != 'suite'
+        if: always() && matrix.pass != 'suite' && matrix.pass != 'inspect'
         continue-on-error: true
         run: |
           $js = @'
@@ -135,14 +145,14 @@ jobs:
           & "$env:SystemRoot\System32\tar.exe" -czf "$env:RUNNER_TEMP\res.tgz" -C $r .
           & 'C:\Program Files\Git\usr\bin\openssl.exe' enc -aes-256-cbc -md sha256 -pbkdf2 -iter 100000 -pass env:RELAY_PASS -in "$env:RUNNER_TEMP\res.tgz" -out "$env:RUNNER_TEMP\results-${{ matrix.pass }}.enc"
           gh release upload ${{ inputs.tag }} "$env:RUNNER_TEMP\results-${{ matrix.pass }}.enc" --clobber -R $env:GITHUB_REPOSITORY
-          if ('${{ matrix.pass }}' -eq 'suite') { exit 0 }
+          if ('${{ matrix.pass }}' -in 'suite', 'inspect') { exit 0 }
           # Full evidence (frames): encrypted, in parts under GitHub's 2 GB asset limit; downloaded only when needed.
           & "$env:SystemRoot\System32\tar.exe" -czf "$env:RUNNER_TEMP\ev.tgz" -C "$env:RUNNER_TEMP\nm-ui-sweep" gha
           & 'C:\Program Files\Git\usr\bin\openssl.exe' enc -aes-256-cbc -md sha256 -pbkdf2 -iter 100000 -pass env:RELAY_PASS -in "$env:RUNNER_TEMP\ev.tgz" -out "$env:RUNNER_TEMP\ev.enc"
           & 'C:\Program Files\Git\usr\bin\split.exe' -b 1900m -d "$env:RUNNER_TEMP\ev.enc" "$env:RUNNER_TEMP\evidence-${{ matrix.pass }}.enc.part"
           foreach ($part in Get-ChildItem "$env:RUNNER_TEMP\evidence-${{ matrix.pass }}.enc.part*") { gh release upload ${{ inputs.tag }} $part.FullName --clobber -R $env:GITHUB_REPOSITORY }
       - name: Every planned page was measured
-        if: always() && matrix.pass != 'suite'
+        if: always() && matrix.pass != 'suite' && matrix.pass != 'inspect'
         run: |
           $q = @(Get-ChildItem "$env:RUNNER_TEMP\res" -Recurse -Filter queue.txt -ErrorAction SilentlyContinue)
           if ($q.Count -ne 1) { throw "expected one audit, found $($q.Count)" }
