@@ -63,7 +63,7 @@ jobs:
         continue-on-error: true
         run: |
           Set-Location $env:SRC
-          node tools/inspect/run.mjs --themes dark --data normal,live --user-data-dir "$env:RUNNER_TEMP\insp" *> "$env:RUNNER_TEMP\inspect.log"; "exit $LASTEXITCODE"
+          node tools/inspect/run.mjs --themes dark --sizes 1024x640,1280x720,1536x816,1920x1032 --fail-on "SCROLL-STRAY,SCROLL-BLANK,SCROLL-NESTED,SCROLL-SIDEWAYS" --data normal,live --user-data-dir "$env:RUNNER_TEMP\insp" *> "$env:RUNNER_TEMP\inspect.log"; "exit $LASTEXITCODE"
           New-Item -ItemType Directory "$env:RUNNER_TEMP\res" -Force | Out-Null
           Copy-Item "$env:RUNNER_TEMP\insp\inspect" "$env:RUNNER_TEMP\res\inspect" -Recurse -Exclude port.json -ErrorAction SilentlyContinue
       - name: 'God mode: Simulation, refresh, every route and node state'
