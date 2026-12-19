@@ -159,3 +159,11 @@ jobs:
           $t = Get-Content $q[0].FullName -Raw; $m = ($t.Substring($t.IndexOf('{')) | ConvertFrom-Json).measurements
           "planned $($m.planned) measured $($m.measured)"
           if ($m.planned -lt 1 -or $m.measured -ne $m.planned) { throw 'pages were not measured: read the gate files and audit.log in the results' }
+      - name: No extra scroll on any screen
+        if: always() && matrix.pass == 'inspect'
+        run: |
+          $log = Get-Content "$env:RUNNER_TEMP\inspect.log" -ErrorAction SilentlyContinue
+          if (-not ($log | Select-String 'design notes \(report only\)')) { Write-Host 'the inspection did not finish'; exit 1 }
+          $n = @($log | Select-String '^BLOCKING').Count
+          Write-Host "$n screens scroll without need (list in results-inspect)"
+          if ($n) { exit 1 }
