@@ -141,3 +141,11 @@ jobs:
           & 'C:\Program Files\Git\usr\bin\openssl.exe' enc -aes-256-cbc -md sha256 -pbkdf2 -iter 100000 -pass env:RELAY_PASS -in "$env:RUNNER_TEMP\ev.tgz" -out "$env:RUNNER_TEMP\ev.enc"
           & 'C:\Program Files\Git\usr\bin\split.exe' -b 1900m -d "$env:RUNNER_TEMP\ev.enc" "$env:RUNNER_TEMP\evidence-${{ matrix.pass }}.enc.part"
           foreach ($part in Get-ChildItem "$env:RUNNER_TEMP\evidence-${{ matrix.pass }}.enc.part*") { gh release upload ${{ inputs.tag }} $part.FullName --clobber -R $env:GITHUB_REPOSITORY }
+      - name: Every planned page was measured
+        if: always() && matrix.pass != 'suite'
+        run: |
+          $q = @(Get-ChildItem "$env:RUNNER_TEMP\res" -Recurse -Filter queue.txt -ErrorAction SilentlyContinue)
+          if ($q.Count -ne 1) { throw "expected one audit, found $($q.Count)" }
+          $t = Get-Content $q[0].FullName -Raw; $m = ($t.Substring($t.IndexOf('{')) | ConvertFrom-Json).measurements
+          "planned $($m.planned) measured $($m.measured)"
+          if ($m.planned -lt 1 -or $m.measured -ne $m.planned) { throw 'pages were not measured: read the gate files and audit.log in the results' }
